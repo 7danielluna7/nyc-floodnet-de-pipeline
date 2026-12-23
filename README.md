@@ -4,6 +4,8 @@ Production-style data engineering pipeline for [NYC Open Data FloodNet street fl
 
 FloodNet sensors measure street-level flood depth across New York City. This repository lands those Socrata records in Postgres, models them with dbt, and orchestrates the warehouse locally with Docker. Phase 2 will add a pgvector RAG layer and an MCP interface on the same warehouse.
 
+Docker runs Postgres so the warehouse behaves like a local database on your machine: the Python loader connects to `127.0.0.1:5432` using the same credentials as Compose.
+
 ## Planned architecture
 
 ```mermaid
@@ -18,33 +20,34 @@ flowchart LR
 | Layer | Role |
 | --- | --- |
 | Socrata API | Source of FloodNet flood-event records |
-| Python loader | Incremental extract into `raw` |
+| Python loader | Incremental extract into `raw.flood_events` |
 | Postgres / pgvector | Local warehouse; vector search reserved for Phase 2 |
 | dbt | Staging models, star schema, and data tests |
 | Airflow / Docker | Local orchestration around the warehouse |
 | GitHub Actions | CI for lint, tests, and warehouse checks |
 
-This first change set is the container and warehouse scaffold only. Ingestion scripts and dbt models land in later PRs.
-
 ## Repository structure
 
 ```text
 .
-├── airflow/                 # Orchestration DAGs and Airflow config (later)
-├── dbt/                     # dbt project, models, and tests (later)
-├── ingestion/               # Python Socrata incremental loader (later)
+├── airflow/                      # Orchestration DAGs and Airflow config (later)
+├── dbt/                          # dbt project, models, and tests (later)
+├── ingestion/
+│   └── socrata_extract.py        # Incremental Socrata loader into raw.flood_events
 ├── sql/
-│   └── 01_init.sql          # Enables pgvector; creates raw, staging, marts
-├── tests/                   # Pipeline and warehouse tests (later)
-├── .github/workflows/       # CI workflows (later)
-├── docker-compose.yml       # Local Postgres 16 + pgvector
-├── .env.example             # Documented local environment template
+│   └── 01_init.sql               # Enables pgvector; creates raw, staging, marts
+├── tests/
+│   └── test_socrata_extract.py   # Unit tests for hashing, parsing, and pagination
+├── .github/workflows/            # CI workflows (later)
+├── docker-compose.yml            # Local Postgres 16 + pgvector
+├── requirements.txt              # Python dependencies
+├── .env.example                  # Documented local environment template
 └── README.md
 ```
 
 ## Local quickstart
 
-Prerequisites: Docker Engine with Compose v2.
+Prerequisites: Docker Engine with Compose v2, Python 3.11+.
 
 ```bash
 cp .env.example .env
@@ -61,6 +64,49 @@ docker compose exec postgres psql -U floodnet -d floodnet -c '\dx'
 
 Defaults bind Postgres to `127.0.0.1:5432` with database `floodnet`. Change credentials in `.env` before sharing a machine. Stop the stack with `docker compose down`. Data persists in the named volume `nyc_floodnet_postgres_data` until you run `docker compose down -v`.
 
+## Python setup
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+## Incremental ingestion
+
+The loader reads `POSTGRES_*` and optional `SOCRATA_APP_TOKEN` from the environment or `.env`. It creates `raw.flood_events` if needed, then upserts events keyed by `event_id = sha256(sensor_id|flood_start_time)`.
+
+On a normal run it uses `SELECT MAX(flood_start_time) FROM raw.flood_events` as an exclusive watermark and requests `$where=flood_start_time > '...'`. Depth and time profile arrays are stored as raw text on `raw.flood_events` so a later job can unnest them without calling Socrata again.
+
+```bash
+# Incremental load into the Docker warehouse
+python -m ingestion.socrata_extract
+
+# Ignore the table watermark and reload from the beginning
+python -m ingestion.socrata_extract --full-refresh
+
+# Start after an explicit timestamp
+python -m ingestion.socrata_extract --since 2026-01-01T00:00:00
+
+# Small smoke test
+python -m ingestion.socrata_extract --limit 5 --max-rows 5
+```
+
+Confirm landed rows:
+
+```bash
+docker compose exec postgres psql -U floodnet -d floodnet -c \
+  'SELECT COUNT(*) AS events, MAX(flood_start_time) AS watermark FROM raw.flood_events;'
+```
+
+## Tests
+
+Unit tests mock HTTP and do not need a live Socrata connection or Postgres:
+
+```bash
+pytest
+```
+
 ## Dataset
 
 - **Source:** NYC Open Data, Department of Environmental Protection
@@ -70,8 +116,9 @@ Defaults bind Postgres to `127.0.0.1:5432` with database `floodnet`. Change cred
 
 ## Roadmap
 
-1. **PR #1 (this scaffold):** Dockerized Postgres/pgvector, schemas, and repo layout
-2. Incremental Python ingestion from Socrata into `raw`
-3. dbt staging, star schema, and tests
-4. Airflow orchestration and GitHub Actions CI
-5. Phase 2: pgvector RAG and MCP over the warehouse
+1. Dockerized Postgres/pgvector, schemas, and repo layout
+2. **This change:** incremental Python ingestion from Socrata into `raw.flood_events`
+3. Unnest `flood_profile_depth_inches` / `flood_profile_time_secs` into `raw.flood_readings`
+4. dbt staging, star schema, and tests
+5. Airflow orchestration and GitHub Actions CI
+6. Phase 2: pgvector RAG and MCP over the warehouse
