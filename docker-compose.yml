@@ -1,0 +1,29 @@
+# Local warehouse for the NYC FloodNet pipeline.
+# Compose loads a project-level `.env` for ${VAR} substitution.
+# Copy `.env.example` to `.env` before the first `docker compose up`.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: nyc-floodnet-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-floodnet}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-floodnet_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-floodnet}
+    ports:
+      # Bind to localhost so the warehouse is not exposed on all interfaces.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/01_init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+volumes:
+  postgres_data:
+    name: nyc_floodnet_postgres_data
