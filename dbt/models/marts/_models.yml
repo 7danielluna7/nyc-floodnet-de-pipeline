@@ -205,3 +205,43 @@ models:
       - name: temporary_fix_hotspot_count
         data_tests:
           - not_null
+
+  - name: mart_ml_flood_features
+    description: >
+      Leak-free gold ML mart with one row per active sensor and observed weather
+      date in the FloodNet window. Historical sensor features use only prior days.
+    columns:
+      - name: sensor_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_sensor')
+                field: sensor_id
+      - name: obs_date
+        data_tests:
+          - not_null
+      - name: borough
+        data_tests:
+          - not_null
+      - name: did_flood
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [0, 1]
+      - name: event_count_on_date
+        data_tests:
+          - not_null
+      - name: max_depth_inches
+        data_tests:
+          - not_null
+      - name: prior_flood_count
+        data_tests:
+          - not_null
+      - name: prior_flood_count_30d
+        data_tests:
+          - not_null
+      - name: prior_flood_count_90d
+        data_tests:
+          - not_null

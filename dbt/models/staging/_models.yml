@@ -87,3 +87,47 @@ models:
       - name: normalized_location_key
         data_tests:
           - not_null
+
+  - name: stg_nyc_daily_weather
+    description: >
+      Cleaned daily NYC weather with antecedent rainfall sums over the prior
+      3 and 7 days, excluding the observation date itself.
+    columns:
+      - name: obs_date
+        data_tests:
+          - unique
+          - not_null
+      - name: precipitation_sum_mm
+        data_tests:
+          - not_null
+      - name: rain_3d_sum
+        data_tests:
+          - not_null
+      - name: rain_7d_sum
+        data_tests:
+          - not_null
+
+  - name: stg_nyc_daily_tides
+    description: Cleaned daily Battery max, min, and range tide levels in feet.
+    columns:
+      - name: obs_date
+        data_tests:
+          - unique
+          - not_null
+      - name: max_tide_ft
+        data_tests:
+          - not_null
+      - name: min_tide_ft
+        data_tests:
+          - not_null
+      - name: tide_range_ft
+        data_tests:
+          - not_null
+
+  - name: stg_floodnet_sensor_metadata
+    description: FloodNet sensor coordinates used as static ML location features.
+    columns:
+      - name: sensor_id
+        data_tests:
+          - unique
+          - not_null

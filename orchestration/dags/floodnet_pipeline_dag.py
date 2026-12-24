@@ -28,12 +28,14 @@ DEFAULT_ARGS: dict[str, Any] = {
 TASK_EXTRACT = "extract_socrata_events"
 TASK_UNNEST = "unnest_flood_readings"
 TASK_NYC311 = "extract_nyc311_drainage"
+TASK_WEATHER_TIDES = "extract_weather_tides"
 TASK_DBT = "dbt_build_and_test"
-TASK_ORDER = (TASK_EXTRACT, TASK_UNNEST, TASK_NYC311, TASK_DBT)
+TASK_ORDER = (TASK_EXTRACT, TASK_UNNEST, TASK_NYC311, TASK_WEATHER_TIDES, TASK_DBT)
 TASK_DEPENDENCIES = (
     (TASK_EXTRACT, TASK_UNNEST),
     (TASK_UNNEST, TASK_DBT),
     (TASK_NYC311, TASK_DBT),
+    (TASK_WEATHER_TIDES, TASK_DBT),
 )
 
 WAREHOUSE_ENV_KEYS = (
@@ -76,6 +78,10 @@ def task_bash_commands(root: str | None = None) -> dict[str, str]:
         TASK_NYC311: (
             f"{_runtime_prefix()}cd {resolved_root} && "
             "python -m ingestion.nyc311_extract --max-rows 5000"
+        ),
+        TASK_WEATHER_TIDES: (
+            f"{_runtime_prefix()}cd {resolved_root} && "
+            "python -m ingestion.weather_tides_extract"
         ),
         TASK_DBT: (
             f"{_runtime_prefix()}dbt build --project-dir {dbt_dir} --profiles-dir {dbt_dir}"
@@ -128,15 +134,16 @@ def build_dag() -> Any:
     with DAG(
         dag_id=DAG_ID,
         description=(
-            "Extract FloodNet events and NYC 311 DEP drainage tickets, "
-            "unnest readings, and build/test the dbt star schema and marts."
+            "Extract FloodNet events, NYC 311 DEP drainage tickets, and "
+            "daily weather/tides, unnest readings, and build/test the dbt "
+            "star schema, marts, and ML feature table."
         ),
         schedule=SCHEDULE,
         start_date=START_DATE,
         catchup=CATCHUP,
         max_active_runs=MAX_ACTIVE_RUNS,
         default_args=DEFAULT_ARGS,
-        tags=["floodnet", "nyc", "warehouse", "nyc311"],
+        tags=["floodnet", "nyc", "warehouse", "nyc311", "weather", "ml"],
     ) as dag:
         extract_socrata_events = BashOperator(
             task_id=TASK_EXTRACT,
@@ -159,6 +166,13 @@ def build_dag() -> Any:
             env=task_env,
             append_env=True,
         )
+        extract_weather_tides = BashOperator(
+            task_id=TASK_WEATHER_TIDES,
+            bash_command=commands[TASK_WEATHER_TIDES],
+            cwd=root,
+            env=task_env,
+            append_env=True,
+        )
         dbt_build_and_test = BashOperator(
             task_id=TASK_DBT,
             bash_command=commands[TASK_DBT],
@@ -169,6 +183,7 @@ def build_dag() -> Any:
         extract_socrata_events >> unnest_flood_readings
         unnest_flood_readings >> dbt_build_and_test
         extract_nyc311_drainage >> dbt_build_and_test
+        extract_weather_tides >> dbt_build_and_test
 
     return dag
 

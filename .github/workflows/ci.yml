@@ -77,6 +77,9 @@ jobs:
       - name: Load NYC 311 drainage requests with Socrata smoke or offline fixtures
         run: python scripts/ci_load_nyc311.py
 
+      - name: Load weather, tides, and sensor coordinates with offline fixture fallback
+        run: python scripts/ci_load_weather_tides.py
+
       - name: dbt build
         run: dbt build --project-dir dbt --profiles-dir dbt
 

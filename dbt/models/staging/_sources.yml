@@ -60,3 +60,24 @@ sources:
           - name: agency
             data_tests:
               - not_null
+      - name: nyc_daily_weather
+        description: Daily NYC weather from the Open-Meteo Archive API, keyed by obs_date.
+        columns:
+          - name: obs_date
+            data_tests:
+              - unique
+              - not_null
+      - name: nyc_daily_tides
+        description: Daily Battery station high/low tide aggregates, keyed by obs_date.
+        columns:
+          - name: obs_date
+            data_tests:
+              - unique
+              - not_null
+      - name: floodnet_sensor_metadata
+        description: FloodNet sensor deployment coordinates from NYC Open Data kb2e-tjy3.
+        columns:
+          - name: sensor_id
+            data_tests:
+              - unique
+              - not_null
