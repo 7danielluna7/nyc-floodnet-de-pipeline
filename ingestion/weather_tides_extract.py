@@ -259,12 +259,18 @@ def resolve_start_date(
 
 
 def iter_year_chunks(start: date, end: date) -> Iterator[tuple[date, date]]:
-    """Yield inclusive calendar-year chunks covering ``[start, end]``."""
+    """Yield inclusive chunks of at most ``NOAA_MAX_RANGE_DAYS`` covering ``[start, end]``.
+
+    Calendar-year chunks are preferred, but leap years contain 366 days and NOAA
+    ``high_low`` rejects ranges longer than 365 days, so a year is split when needed.
+    """
     if start > end:
         return
     cursor = start
     while cursor <= end:
-        chunk_end = min(date(cursor.year, 12, 31), end)
+        year_end = date(cursor.year, 12, 31)
+        max_end = cursor + timedelta(days=NOAA_MAX_RANGE_DAYS - 1)
+        chunk_end = min(year_end, max_end, end)
         yield cursor, chunk_end
         cursor = chunk_end + timedelta(days=1)
 

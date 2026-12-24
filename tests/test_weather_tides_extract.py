@@ -125,6 +125,16 @@ def test_iter_year_chunks_splits_multi_year_range() -> None:
         assert (end - start).days + 1 <= NOAA_MAX_RANGE_DAYS
 
 
+def test_iter_year_chunks_splits_leap_year_to_365_days() -> None:
+    chunks = list(iter_year_chunks(date(2024, 1, 1), date(2024, 12, 31)))
+    assert chunks == [
+        (date(2024, 1, 1), date(2024, 12, 30)),
+        (date(2024, 12, 31), date(2024, 12, 31)),
+    ]
+    for start, end in chunks:
+        assert noaa_chunk_is_within_limit(start, end)
+
+
 def test_resolve_start_date_watermark_and_overrides() -> None:
     assert (
         resolve_start_date(
