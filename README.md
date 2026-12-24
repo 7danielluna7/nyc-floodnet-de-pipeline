@@ -23,7 +23,7 @@ flowchart LR
 | Python loader | Incremental extract into `raw.flood_events` |
 | Python unnest job | Expand profile arrays from `raw.flood_events` into `raw.flood_readings` |
 | Postgres / pgvector | Local warehouse; vector search reserved for Phase 2 |
-| dbt | Staging models, star schema, and data tests |
+| dbt | Staging models, star schema, vulnerability mart, and data tests |
 | Airflow / Docker | Local orchestration around the warehouse |
 | GitHub Actions | CI for lint, tests, and warehouse checks |
 
@@ -32,7 +32,13 @@ flowchart LR
 ```text
 .
 ├── airflow/                      # Orchestration DAGs and Airflow config (later)
-├── dbt/                          # dbt project, models, and tests (later)
+├── dbt/                          # dbt-postgres project: staging, marts, and tests
+│   ├── dbt_project.yml
+│   ├── profiles.yml
+│   ├── macros/generate_schema_name.sql
+│   ├── models/staging/           # Silver views over raw FloodNet tables
+│   ├── models/marts/             # Gold star schema and vulnerability mart
+│   └── tests/                    # Singular data-quality SQL tests
 ├── ingestion/
 │   ├── socrata_extract.py        # Incremental Socrata loader into raw.flood_events
 │   └── unnest_readings.py        # Unnest profile arrays into raw.flood_readings
@@ -126,12 +132,52 @@ docker compose exec postgres psql -U floodnet -d floodnet -c \
   'SELECT COUNT(*) AS readings, COUNT(DISTINCT event_id) AS events FROM raw.flood_readings;'
 ```
 
+## dbt star schema and vulnerability mart
+
+The `dbt/` project reads `POSTGRES_*` from the environment (copy `.env.example` to `.env` and export those variables). Staging models land in schema `staging` as views. Marts land in schema `marts` as tables, with incremental `delete+insert` loads on the fact models. No external dbt packages are required.
+
+Star schema:
+
+- `staging.stg_flood_events` / `staging.stg_flood_readings`: cleaned Silver views with borough, calendar keys, drainage ratios, and minute-level rise rates
+- `marts.dim_sensor`: one row per sensor
+- `marts.dim_date`: calendar covering observed flood dates
+- `marts.fct_flood_events`: one row per flood event
+- `marts.fct_flood_readings`: one row per minute-level reading
+- `marts.mart_sensor_vulnerability`: one row per sensor ranking drainage bottlenecks with an explainable 0–100 `vulnerability_score`
+
+`mart_sensor_vulnerability` combines percentile ranks for how often a sensor floods, how slowly water drains, how deep the water gets, and how quickly depth rises. Rank 1 is the most vulnerable sensor.
+
+```bash
+# Load POSTGRES_* from .env so dbt can reach the Docker warehouse
+set -a && source .env && set +a
+
+dbt build --project-dir dbt --profiles-dir dbt
+dbt test --project-dir dbt --profiles-dir dbt
+```
+
+Inspect the highest-risk sensors:
+
+```bash
+docker compose exec postgres psql -U floodnet -d floodnet -c \
+  'SELECT sensor_id, borough, event_count, vulnerability_score, vulnerability_rank
+   FROM marts.mart_sensor_vulnerability
+   ORDER BY vulnerability_rank
+   LIMIT 5;'
+```
+
 ## Tests
 
 Unit tests mock HTTP and do not need a live Socrata connection or Postgres:
 
 ```bash
 pytest -v
+```
+
+Warehouse quality checks run with dbt after the raw tables are loaded:
+
+```bash
+set -a && source .env && set +a
+dbt test --project-dir dbt --profiles-dir dbt
 ```
 
 ## Dataset
@@ -145,7 +191,7 @@ pytest -v
 
 1. Dockerized Postgres/pgvector, schemas, and repo layout
 2. Incremental Python ingestion from Socrata into `raw.flood_events`
-3. **This change:** unnest `flood_profile_depth_inches` / `flood_profile_time_secs` into `raw.flood_readings`
-4. dbt staging, star schema, and tests
+3. Unnest `flood_profile_depth_inches` / `flood_profile_time_secs` into `raw.flood_readings`
+4. **This change:** dbt staging, star schema, `mart_sensor_vulnerability`, and tests
 5. Airflow orchestration and GitHub Actions CI
 6. Phase 2: pgvector RAG and MCP over the warehouse

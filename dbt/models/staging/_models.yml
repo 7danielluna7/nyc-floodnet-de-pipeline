@@ -1,0 +1,51 @@
+version: 2
+
+models:
+  - name: stg_flood_events
+    description: Cleaned flood events with borough, calendar keys, and drainage ratios.
+    columns:
+      - name: event_id
+        data_tests:
+          - unique
+          - not_null
+      - name: sensor_id
+        data_tests:
+          - not_null
+      - name: borough
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Brooklyn
+                  - Queens
+                  - Manhattan
+                  - Bronx
+                  - Staten Island
+                  - Unknown
+      - name: date_key
+        data_tests:
+          - not_null
+      - name: event_date
+        data_tests:
+          - not_null
+
+  - name: stg_flood_readings
+    description: Minute-level readings with lag-based depth deltas and rise rates.
+    columns:
+      - name: reading_key
+        data_tests:
+          - unique
+          - not_null
+      - name: event_id
+        data_tests:
+          - not_null
+      - name: sensor_id
+        data_tests:
+          - not_null
+      - name: date_key
+        data_tests:
+          - not_null
+      - name: depth_inches
+        data_tests:
+          - not_null
