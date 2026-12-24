@@ -1,5 +1,7 @@
 # NYC FloodNet Data Engineering Pipeline
 
+[![CI](https://github.com/7danielluna7/nyc-floodnet-de-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/7danielluna7/nyc-floodnet-de-pipeline/actions/workflows/ci.yml)
+
 Production-style data engineering pipeline for [NYC Open Data FloodNet street flooding events](https://data.cityofnewyork.us/Environment/FloodNet-Street-Flooding-Events-Measured-by-FloodN/aq7i-eu5q) (`aq7i-eu5q`).
 
 FloodNet sensors measure street-level flood depth across New York City. This repository lands those Socrata records in Postgres, unnests minute-level profiles, models a star schema with dbt, and orchestrates the warehouse with Airflow. It also extracts NYC 311 DEP drainage / catch-basin tickets and flags repeat "temporary fix / band-aid" locations. GitHub Actions runs unit tests and a warehouse integration job on every push and pull request to `main`. Phase 2 will add a pgvector RAG layer and an MCP interface on the same warehouse.
@@ -273,6 +275,26 @@ Full-dataset Top 5 rows from `marts.mart_sensor_vulnerability`:
 | 4 | `SI-bay-st-minthorne-st-2agb10` (SI - Minthorne St/ Victory Blvd) | Staten Island | 16 | 86.42 |
 | 5 | `Q-56th-ave-springfield-blvd-1zbc0d` (Q - 56th Ave/ Springfield Blvd) | Queens | 6 | 84.10 |
 
+### NYC 311 DEP Sewer "Temporary Fix" Detector (40-day verified pull)
+
+Verified locally on 2026-12-24 against Docker `pgvector/pgvector:pg16` from the PR #6 warehouse run.
+
+```bash
+python -m ingestion.nyc311_extract --since 2024-01-01 --limit 1000 --max-rows 3000
+```
+
+Result: `3,000` DEP Sewer tickets (`2024-01-01` to `2024-02-09`) loaded in `7.460 s`; `pytest -v` `76/76` passed (`0.24 s`); `dbt build` `PASS=98 WARN=0 ERROR=0` across two consecutive idempotent runs.
+
+Real Top 5 rows from `marts.mart_temporary_fix_hotspots`:
+
+| Rank | Address | Borough | ZIP | Category | Tickets | Repeat <= 30d | 180d Repeat Rate | Score |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `1043 ELDER AVENUE` | Bronx | 10472 | `sewer_backup` | 12 | 10 | 90.9% | 77.16 |
+| 2 | `196 LEE AVENUE` | Brooklyn | 11211 | `catch_basin` | 7 | 6 | 100.0% | 76.95 |
+| 3 | `117-31 199 STREET` | Queens | 11412 | `sewer_backup` | 6 | 4 | 80.0% | 75.97 |
+| 4 | `2265 WESTCHESTER AVENUE` | Bronx | 10462 | `sewer_backup` | 6 | 4 | 80.0% | 75.97 |
+| 5 | `168-34 JAMAICA AVENUE` | Queens | 11432 | `sewer_backup` | 5 | 4 | 100.0% | 75.76 |
+
 ## Airflow orchestration
 
 Apache Airflow is isolated to Docker. It is not installed by `requirements.txt`.
@@ -343,10 +365,10 @@ dbt test --project-dir dbt --profiles-dir dbt
 
 ## Roadmap
 
-1. Dockerized Postgres/pgvector, schemas, and repo layout
-2. Incremental Python ingestion from Socrata into `raw.flood_events`
-3. Unnest `flood_profile_depth_inches` / `flood_profile_time_secs` into `raw.flood_readings`
-4. dbt staging, star schema, `mart_sensor_vulnerability`, and tests
-5. Airflow orchestration, GitHub Actions CI, and full-dataset benchmarks
-6. **This change:** NYC 311 DEP drainage extractor, temporary-fix detector marts, and Airflow/CI integration
-7. Phase 2: pgvector RAG and MCP over the warehouse
+- [x] Dockerized Postgres/pgvector, schemas, and repo layout
+- [x] Incremental Python ingestion from Socrata into `raw.flood_events`
+- [x] Unnest `flood_profile_depth_inches` / `flood_profile_time_secs` into `raw.flood_readings`
+- [x] dbt staging, star schema, `mart_sensor_vulnerability`, and tests
+- [x] Airflow orchestration, GitHub Actions CI, and full-dataset benchmarks
+- [x] NYC 311 DEP drainage extractor, temporary-fix detector marts, and Airflow/CI integration
+- [ ] Phase 2: pgvector hybrid RAG, MCP tool server, and CI eval harness over the warehouse
