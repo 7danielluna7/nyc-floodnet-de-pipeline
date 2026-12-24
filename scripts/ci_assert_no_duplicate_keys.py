@@ -81,6 +81,39 @@ CHECKS = (
         ) dupes
         """,
     ),
+    (
+        "raw.nyc_daily_weather",
+        """
+        SELECT COUNT(*) FROM (
+            SELECT obs_date
+            FROM raw.nyc_daily_weather
+            GROUP BY obs_date
+            HAVING COUNT(*) > 1
+        ) dupes
+        """,
+    ),
+    (
+        "raw.nyc_daily_tides",
+        """
+        SELECT COUNT(*) FROM (
+            SELECT obs_date
+            FROM raw.nyc_daily_tides
+            GROUP BY obs_date
+            HAVING COUNT(*) > 1
+        ) dupes
+        """,
+    ),
+    (
+        "marts.mart_ml_flood_features",
+        """
+        SELECT COUNT(*) FROM (
+            SELECT sensor_id, obs_date
+            FROM marts.mart_ml_flood_features
+            GROUP BY sensor_id, obs_date
+            HAVING COUNT(*) > 1
+        ) dupes
+        """,
+    ),
 )
 
 
@@ -115,11 +148,18 @@ def main() -> int:
             hotspots = int(cur.fetchone()[0])
             cur.execute("SELECT COUNT(*) FROM marts.mart_borough_flood_vs_311")
             boroughs = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM raw.nyc_daily_weather")
+            weather = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM raw.nyc_daily_tides")
+            tides = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM marts.mart_ml_flood_features")
+            ml_features = int(cur.fetchone()[0])
             print(
                 "warehouse_counts "
                 f"raw_events={events} raw_readings={readings} mart_sensors={sensors} "
                 f"nyc311_tickets={tickets} temporary_fix_hotspots={hotspots} "
-                f"borough_flood_vs_311={boroughs}"
+                f"borough_flood_vs_311={boroughs} weather={weather} tides={tides} "
+                f"ml_features={ml_features}"
             )
             if (
                 events <= 0
@@ -128,6 +168,9 @@ def main() -> int:
                 or tickets <= 0
                 or hotspots <= 0
                 or boroughs <= 0
+                or weather <= 0
+                or tides <= 0
+                or ml_features <= 0
             ):
                 failures.append("empty_warehouse_tables")
 

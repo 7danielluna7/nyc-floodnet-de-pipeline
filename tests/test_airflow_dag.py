@@ -21,6 +21,7 @@ EXPECTED_TASKS = (
     "extract_socrata_events",
     "unnest_flood_readings",
     "extract_nyc311_drainage",
+    "extract_weather_tides",
     "dbt_build_and_test",
 )
 SECRET_PATTERNS = (
@@ -128,6 +129,7 @@ def test_dag_spec_schedule_retries_and_task_order() -> None:
         ["extract_socrata_events", "unnest_flood_readings"],
         ["unnest_flood_readings", "dbt_build_and_test"],
         ["extract_nyc311_drainage", "dbt_build_and_test"],
+        ["extract_weather_tides", "dbt_build_and_test"],
     ]
     assert module.DEFAULT_ARGS["retries"] == 2
     assert module.DEFAULT_ARGS["retry_delay"] == timedelta(minutes=5)
@@ -147,6 +149,7 @@ def test_dag_spec_commands_use_project_modules_and_dbt_paths() -> None:
         "python -m ingestion.nyc311_extract --max-rows 5000"
         in commands["extract_nyc311_drainage"]
     )
+    assert "python -m ingestion.weather_tides_extract" in commands["extract_weather_tides"]
     assert (
         "dbt build --project-dir /opt/airflow/project/dbt "
         "--profiles-dir /opt/airflow/project/dbt"
@@ -178,14 +181,17 @@ def test_mocked_airflow_import_builds_parallel_bash_dag(
     extract = created["tasks"]["extract_socrata_events"]
     unnest = created["tasks"]["unnest_flood_readings"]
     nyc311 = created["tasks"]["extract_nyc311_drainage"]
+    weather = created["tasks"]["extract_weather_tides"]
     dbt = created["tasks"]["dbt_build_and_test"]
     assert extract.downstream_task_ids == ["unnest_flood_readings"]
     assert unnest.downstream_task_ids == ["dbt_build_and_test"]
     assert nyc311.downstream_task_ids == ["dbt_build_and_test"]
+    assert weather.downstream_task_ids == ["dbt_build_and_test"]
     assert dbt.downstream_task_ids == []
     assert "python -m ingestion.socrata_extract" in extract.bash_command
     assert "python -m ingestion.unnest_readings" in unnest.bash_command
     assert "python -m ingestion.nyc311_extract --max-rows 5000" in nyc311.bash_command
+    assert "python -m ingestion.weather_tides_extract" in weather.bash_command
     assert "dbt build --project-dir /opt/airflow/project/dbt" in dbt.bash_command
     assert extract.kwargs["append_env"] is True
     assert extract.kwargs["env"]["POSTGRES_HOST"] == "postgres"
