@@ -2,7 +2,7 @@
 
 Production-style data engineering pipeline for [NYC Open Data FloodNet street flooding events](https://data.cityofnewyork.us/Environment/FloodNet-Street-Flooding-Events-Measured-by-FloodN/aq7i-eu5q) (`aq7i-eu5q`).
 
-FloodNet sensors measure street-level flood depth across New York City. This repository lands those Socrata records in Postgres, unnests minute-level profiles, models a star schema with dbt, and orchestrates the warehouse with Airflow. GitHub Actions runs unit tests and a warehouse integration job on every push and pull request to `main`. Phase 2 will add a pgvector RAG layer and an MCP interface on the same warehouse.
+FloodNet sensors measure street-level flood depth across New York City. This repository lands those Socrata records in Postgres, unnests minute-level profiles, models a star schema with dbt, and orchestrates the warehouse with Airflow. It also extracts NYC 311 DEP drainage / catch-basin tickets and flags repeat "temporary fix / band-aid" locations. GitHub Actions runs unit tests and a warehouse integration job on every push and pull request to `main`. Phase 2 will add a pgvector RAG layer and an MCP interface on the same warehouse.
 
 Docker runs Postgres so the warehouse behaves like a local database on your machine: the Python loader connects to `127.0.0.1:5432` using the same credentials as Compose.
 
@@ -14,25 +14,32 @@ flowchart LR
   B --> C[(raw.flood_events)]
   C --> D[Python Unnest<br/>unnest_readings]
   D --> E[(raw.flood_readings)]
+  J[Socrata API<br/>erm2-nwe9] --> K[Python Extract<br/>nyc311_extract]
+  K --> L[(raw.nyc311_drainage_requests)]
   C --> F[dbt Staging / Marts]
   E --> F
+  L --> F
   F --> G[(mart_sensor_vulnerability)]
+  F --> M[(mart_temporary_fix_hotspots)]
+  F --> N[(mart_borough_flood_vs_311)]
   H[Airflow<br/>nyc_floodnet_daily_pipeline] --> B
   H --> D
+  H --> K
   H --> F
   I[GitHub Actions CI] --> B
   I --> D
+  I --> K
   I --> F
 ```
 
 | Layer | Role |
 | --- | --- |
-| Socrata API | Source of FloodNet flood-event records |
-| Python extract | Incremental load into `raw.flood_events` |
+| Socrata API | Source of FloodNet flood-event records and NYC 311 DEP Sewer tickets |
+| Python extract | Incremental load into `raw.flood_events` and `raw.nyc311_drainage_requests` |
 | Python unnest | Expand profile arrays into `raw.flood_readings` |
 | Postgres / pgvector | Local warehouse; vector search reserved for Phase 2 |
-| dbt | Staging models, star schema, vulnerability mart, and data tests |
-| Airflow | Daily DAG `extract_socrata_events >> unnest_flood_readings >> dbt_build_and_test` |
+| dbt | Staging models, star schema, vulnerability mart, temporary-fix detector, and data tests |
+| Airflow | Daily DAG with FloodNet extract/unnest in parallel with NYC 311 extract, then `dbt_build_and_test` |
 | GitHub Actions | Unit tests plus warehouse integration with incremental dbt rebuilds |
 
 ## Repository structure
@@ -43,12 +50,13 @@ flowchart LR
 │   ├── dbt_project.yml
 │   ├── profiles.yml
 │   ├── macros/generate_schema_name.sql
-│   ├── models/staging/           # Silver views over raw FloodNet tables
-│   ├── models/marts/             # Gold star schema and vulnerability mart
+│   ├── models/staging/           # Silver views over raw FloodNet and NYC 311 tables
+│   ├── models/marts/             # Gold star schema, vulnerability, and temporary-fix marts
 │   └── tests/                    # Singular data-quality SQL tests
 ├── ingestion/
 │   ├── socrata_extract.py        # Incremental Socrata loader into raw.flood_events
-│   └── unnest_readings.py        # Unnest profile arrays into raw.flood_readings
+│   ├── unnest_readings.py        # Unnest profile arrays into raw.flood_readings
+│   └── nyc311_extract.py         # Incremental NYC 311 DEP Sewer loader
 ├── orchestration/
 │   ├── Dockerfile                # apache/airflow:2.10.4-python3.12 + pipeline deps
 │   ├── entrypoint.sh             # Local Airflow standalone bootstrap
@@ -59,6 +67,7 @@ flowchart LR
 ├── tests/
 │   ├── test_socrata_extract.py
 │   ├── test_unnest_readings.py
+│   ├── test_nyc311_extract.py    # Offline NYC 311 transform, watermark, and pagination checks
 │   └── test_airflow_dag.py       # Offline DAG parse, schedule, and task-order checks
 ├── .github/workflows/ci.yml      # unit-tests and warehouse-integration jobs
 ├── docker-compose.yml            # Postgres by default; Airflow via orchestration profile
@@ -145,6 +154,35 @@ docker compose exec postgres psql -U floodnet -d floodnet -c \
   'SELECT COUNT(*) AS readings, COUNT(DISTINCT event_id) AS events FROM raw.flood_readings;'
 ```
 
+## NYC 311 drainage extractor
+
+`python -m ingestion.nyc311_extract` loads NYC 311 service requests from [`erm2-nwe9`](https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2010-to-Present/erm2-nwe9) into `raw.nyc311_drainage_requests`. The extractor reuses the same `POSTGRES_*` / optional `SOCRATA_APP_TOKEN` pattern as the FloodNet loader, retries transient HTTP failures, and upserts on `unique_key`.
+
+Server-side `$where` keeps only `agency='DEP'` and `complaint_type='Sewer'`, which covers catch-basin clogging, sewer backups, street flooding, and related drainage descriptors. Pages are ordered by `created_date ASC, unique_key ASC`.
+
+On a normal run the exclusive watermark is `SELECT MAX(created_date) FROM raw.nyc311_drainage_requests`. If the table is empty and `--since` is omitted, the loader starts at `2020-11-01T00:00:00.000` so the first pull matches the FloodNet window instead of scanning older tickets.
+
+```bash
+# Incremental load into the Docker warehouse
+python -m ingestion.nyc311_extract
+
+# Ignore the table watermark and the default lookback
+python -m ingestion.nyc311_extract --full-refresh
+
+# Start after an explicit timestamp
+python -m ingestion.nyc311_extract --since 2024-01-01 --limit 1000 --max-rows 3000
+
+# Small smoke test
+python -m ingestion.nyc311_extract --limit 5 --max-rows 5
+```
+
+Confirm landed rows:
+
+```bash
+docker compose exec postgres psql -U floodnet -d floodnet -c \
+  'SELECT COUNT(*) AS tickets, MAX(created_date) AS watermark FROM raw.nyc311_drainage_requests;'
+```
+
 ## dbt star schema and vulnerability mart
 
 The `dbt/` project reads `POSTGRES_*` from the environment (copy `.env.example` to `.env` and export those variables). Staging models land in schema `staging` as views. Marts land in schema `marts` as tables, with incremental `delete+insert` loads on the fact models. No external dbt packages are required.
@@ -159,6 +197,14 @@ Star schema:
 - `marts.mart_sensor_vulnerability`: one row per sensor ranking drainage bottlenecks with an explainable 0–100 `vulnerability_score`
 
 `mart_sensor_vulnerability` combines percentile ranks for how often a sensor floods, how slowly water drains, how deep the water gets, and how quickly depth rises. Rank 1 is the most vulnerable sensor.
+
+Temporary-fix detector:
+
+- `staging.stg_nyc311_drainage`: Silver view that normalizes borough names to match `dim_sensor`, builds `normalized_location_key`, classifies `drainage_category`, and flags tickets filed 30 / 90 / 180 days after the previous ticket at the same location closed
+- `marts.mart_temporary_fix_hotspots`: one row per repeat location (`total_tickets >= 2`) with an explainable 0–100 `temporary_fix_score` from 180-day repeat count, 180-day repeat rate, and ticket frequency
+- `marts.mart_borough_flood_vs_311`: one row per borough comparing FloodNet sensor vulnerability aggregates with 311 drainage volume and temporary-fix hotspot counts
+
+A high `temporary_fix_score` means the same address keeps generating new DEP drainage tickets shortly after the prior ticket closed, which is the band-aid / temporary-fix pattern. Rank 1 is the strongest repeat-cleaning signal.
 
 ```bash
 # Load POSTGRES_* from .env so dbt can reach the Docker warehouse
@@ -176,6 +222,24 @@ docker compose exec postgres psql -U floodnet -d floodnet -c \
    FROM marts.mart_sensor_vulnerability
    ORDER BY vulnerability_rank
    LIMIT 5;'
+```
+
+Inspect temporary-fix hotspots and the borough comparison:
+
+```bash
+docker compose exec postgres psql -U floodnet -d floodnet -c \
+  'SELECT temporary_fix_rank, sample_address, borough, total_tickets,
+          repeat_within_180d, temporary_fix_score
+   FROM marts.mart_temporary_fix_hotspots
+   ORDER BY temporary_fix_rank
+   LIMIT 5;'
+
+docker compose exec postgres psql -U floodnet -d floodnet -c \
+  'SELECT borough, floodnet_sensor_count, total_flood_events,
+          avg_vulnerability_score, total_311_drainage_tickets,
+          temporary_fix_hotspot_count
+   FROM marts.mart_borough_flood_vs_311
+   ORDER BY borough;'
 ```
 
 ## Full-dataset benchmarks
@@ -224,7 +288,10 @@ The DAG `nyc_floodnet_daily_pipeline` runs `@daily` with `catchup=False`, `max_a
 
 ```text
 extract_socrata_events >> unnest_flood_readings >> dbt_build_and_test
+extract_nyc311_drainage >> dbt_build_and_test
 ```
+
+`extract_nyc311_drainage` runs `python -m ingestion.nyc311_extract --max-rows 5000` in parallel with the FloodNet extract/unnest branch.
 
 Inside the Compose network the warehouse host is `postgres`. Trigger a run from the UI, or:
 
@@ -244,9 +311,9 @@ docker compose --profile orchestration down
 `.github/workflows/ci.yml` runs on `push` to `main` and on `pull_request` targeting `main`.
 
 1. **unit-tests**: Python 3.12, `pip install -r requirements.txt`, `pytest -v`
-2. **warehouse-integration**: `pgvector/pgvector:pg16` service on port 5432, schema init, a bounded Socrata smoke load with a deterministic offline fixture fallback, `unnest_readings`, `dbt build` twice, and duplicate-key assertions
+2. **warehouse-integration**: `pgvector/pgvector:pg16` service on port 5432, schema init, a bounded Socrata smoke load with a deterministic offline fixture fallback, `unnest_readings`, a bounded NYC 311 smoke load with repeat-after-close fixtures, `dbt build` twice, and duplicate-key assertions
 
-The offline fallback keeps CI green if Socrata is temporarily unavailable.
+The offline fallback keeps CI green if Socrata is temporarily unavailable. The 311 fixtures include repeat-after-close tickets so `mart_temporary_fix_hotspots` stays non-empty even offline.
 
 ## Tests
 
@@ -265,10 +332,14 @@ dbt test --project-dir dbt --profiles-dir dbt
 
 ## Dataset
 
-- **Source:** NYC Open Data, Department of Environmental Protection
-- **Dataset ID:** `aq7i-eu5q`
-- **Grain:** one QC'd flood event per sensor, including start/end times, max depth, duration, and a depth time series
-- **API:** `https://data.cityofnewyork.us/resource/aq7i-eu5q.json`
+- **FloodNet source:** NYC Open Data, Department of Environmental Protection
+- **FloodNet dataset ID:** `aq7i-eu5q`
+- **FloodNet grain:** one QC'd flood event per sensor, including start/end times, max depth, duration, and a depth time series
+- **FloodNet API:** `https://data.cityofnewyork.us/resource/aq7i-eu5q.json`
+- **NYC 311 source:** NYC Open Data 311 Service Requests
+- **NYC 311 dataset ID:** `erm2-nwe9`
+- **NYC 311 grain:** one service request, filtered to `agency='DEP'` and `complaint_type='Sewer'`
+- **NYC 311 API:** `https://data.cityofnewyork.us/resource/erm2-nwe9.json`
 
 ## Roadmap
 
@@ -276,5 +347,6 @@ dbt test --project-dir dbt --profiles-dir dbt
 2. Incremental Python ingestion from Socrata into `raw.flood_events`
 3. Unnest `flood_profile_depth_inches` / `flood_profile_time_secs` into `raw.flood_readings`
 4. dbt staging, star schema, `mart_sensor_vulnerability`, and tests
-5. **This change:** Airflow orchestration, GitHub Actions CI, and full-dataset benchmarks
-6. Phase 2: pgvector RAG and MCP over the warehouse
+5. Airflow orchestration, GitHub Actions CI, and full-dataset benchmarks
+6. **This change:** NYC 311 DEP drainage extractor, temporary-fix detector marts, and Airflow/CI integration
+7. Phase 2: pgvector RAG and MCP over the warehouse

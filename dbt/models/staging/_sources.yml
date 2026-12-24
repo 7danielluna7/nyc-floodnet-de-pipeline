@@ -44,3 +44,19 @@ sources:
           - name: depth_inches
             data_tests:
               - not_null
+      - name: nyc311_drainage_requests
+        description: >
+          NYC 311 DEP Sewer / drainage service requests from erm2-nwe9,
+          keyed by unique_key.
+        columns:
+          - name: unique_key
+            description: NYC 311 unique service-request key.
+            data_tests:
+              - unique
+              - not_null
+          - name: created_date
+            data_tests:
+              - not_null
+          - name: agency
+            data_tests:
+              - not_null

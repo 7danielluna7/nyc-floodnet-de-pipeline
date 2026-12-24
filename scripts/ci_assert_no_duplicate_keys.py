@@ -59,6 +59,28 @@ CHECKS = (
         ) dupes
         """,
     ),
+    (
+        "raw.nyc311_drainage_requests",
+        """
+        SELECT COUNT(*) FROM (
+            SELECT unique_key
+            FROM raw.nyc311_drainage_requests
+            GROUP BY unique_key
+            HAVING COUNT(*) > 1
+        ) dupes
+        """,
+    ),
+    (
+        "marts.mart_temporary_fix_hotspots",
+        """
+        SELECT COUNT(*) FROM (
+            SELECT normalized_location_key
+            FROM marts.mart_temporary_fix_hotspots
+            GROUP BY normalized_location_key
+            HAVING COUNT(*) > 1
+        ) dupes
+        """,
+    ),
 )
 
 
@@ -87,11 +109,26 @@ def main() -> int:
             readings = int(cur.fetchone()[0])
             cur.execute("SELECT COUNT(*) FROM marts.mart_sensor_vulnerability")
             sensors = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM raw.nyc311_drainage_requests")
+            tickets = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM marts.mart_temporary_fix_hotspots")
+            hotspots = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM marts.mart_borough_flood_vs_311")
+            boroughs = int(cur.fetchone()[0])
             print(
                 "warehouse_counts "
-                f"raw_events={events} raw_readings={readings} mart_sensors={sensors}"
+                f"raw_events={events} raw_readings={readings} mart_sensors={sensors} "
+                f"nyc311_tickets={tickets} temporary_fix_hotspots={hotspots} "
+                f"borough_flood_vs_311={boroughs}"
             )
-            if events <= 0 or readings <= 0 or sensors <= 0:
+            if (
+                events <= 0
+                or readings <= 0
+                or sensors <= 0
+                or tickets <= 0
+                or hotspots <= 0
+                or boroughs <= 0
+            ):
                 failures.append("empty_warehouse_tables")
 
     if failures:
