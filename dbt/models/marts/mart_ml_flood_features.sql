@@ -27,15 +27,33 @@ obs_window AS (
     WHERE flood_bounds.min_obs_date IS NULL
 ),
 
+sensor_first_flood AS (
+    SELECT
+        sensor_id,
+        MIN(flood_start_time)::DATE AS first_flood_date
+    FROM {{ ref('fct_flood_events') }}
+    GROUP BY sensor_id
+),
+
 sensors AS (
     SELECT
         sensors.sensor_id,
         sensors.borough,
         metadata.latitude,
-        metadata.longitude
+        metadata.longitude,
+        metadata.date_deployed,
+        first_flood.first_flood_date,
+        CASE
+            WHEN metadata.date_deployed IS NOT NULL
+             AND first_flood.first_flood_date IS NOT NULL
+                THEN LEAST(metadata.date_deployed, first_flood.first_flood_date)
+            ELSE COALESCE(metadata.date_deployed, first_flood.first_flood_date)
+        END AS sensor_first_active_date
     FROM {{ ref('dim_sensor') }} AS sensors
     LEFT JOIN {{ ref('stg_floodnet_sensor_metadata') }} AS metadata
         ON sensors.sensor_id = metadata.sensor_id
+    LEFT JOIN sensor_first_flood AS first_flood
+        ON sensors.sensor_id = first_flood.sensor_id
 ),
 
 sensor_days AS (
@@ -44,9 +62,13 @@ sensor_days AS (
         sensors.borough,
         sensors.latitude,
         sensors.longitude,
-        obs_window.obs_date
+        sensors.sensor_first_active_date,
+        obs_window.obs_date,
+        (obs_window.obs_date - sensors.sensor_first_active_date)::INTEGER AS days_sensor_active
     FROM sensors
     CROSS JOIN obs_window
+    WHERE sensors.sensor_first_active_date IS NOT NULL
+      AND obs_window.obs_date >= sensors.sensor_first_active_date
 ),
 
 daily_floods AS (
@@ -69,6 +91,8 @@ labeled AS (
         sensor_days.borough,
         sensor_days.latitude,
         sensor_days.longitude,
+        sensor_days.sensor_first_active_date,
+        sensor_days.days_sensor_active,
         COALESCE(daily_floods.event_count_on_date, 0) AS event_count_on_date,
         CASE
             WHEN COALESCE(daily_floods.event_count_on_date, 0) > 0 THEN 1
@@ -159,6 +183,8 @@ SELECT
     prior_features.borough,
     prior_features.latitude,
     prior_features.longitude,
+    prior_features.sensor_first_active_date,
+    prior_features.days_sensor_active,
     EXTRACT(MONTH FROM prior_features.obs_date)::INTEGER AS month,
     EXTRACT(DOY FROM prior_features.obs_date)::INTEGER AS day_of_year,
     CASE
@@ -178,6 +204,17 @@ SELECT
     prior_features.prior_flood_count,
     prior_features.prior_flood_count_30d,
     prior_features.prior_flood_count_90d,
+    ROUND(
+        (
+            prior_features.prior_flood_count * 365.0
+            / GREATEST(prior_features.days_sensor_active, 30)
+        )::NUMERIC,
+        4
+    )::DOUBLE PRECISION AS prior_flood_rate_per_year,
+    ROUND((prior_features.prior_flood_count_30d / 30.0)::NUMERIC, 4)::DOUBLE PRECISION
+        AS prior_flood_rate_30d,
+    ROUND((prior_features.prior_flood_count_90d / 90.0)::NUMERIC, 4)::DOUBLE PRECISION
+        AS prior_flood_rate_90d,
     prior_features.prior_avg_max_depth_inches,
     prior_features.prior_avg_drain_mins,
     prior_features.days_since_last_flood,

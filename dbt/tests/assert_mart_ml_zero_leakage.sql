@@ -1,6 +1,7 @@
 -- Zero-leakage checks for historical sensor features.
--- 1) Each sensor's first obs_date must have prior_flood_count = 0.
+-- 1) Each sensor's first obs_date must have prior_flood_count = 0 and zero rates.
 -- 2) prior_flood_count must equal the sum of event_count_on_date on strictly earlier days.
+-- 3) On the sensor's first active day, days_sensor_active must be 0 and priors must be 0.
 
 WITH first_dates AS (
     SELECT
@@ -23,6 +24,28 @@ first_day_leaks AS (
     WHERE features.prior_flood_count <> 0
        OR features.prior_flood_count_30d <> 0
        OR features.prior_flood_count_90d <> 0
+       OR features.prior_flood_rate_per_year <> 0
+       OR features.prior_flood_rate_30d <> 0
+       OR features.prior_flood_rate_90d <> 0
+),
+
+first_active_day_leaks AS (
+    SELECT
+        features.sensor_id,
+        features.obs_date,
+        features.prior_flood_count,
+        'first_active_day_leakage' AS leak_reason
+    FROM {{ ref('mart_ml_flood_features') }} AS features
+    WHERE features.obs_date = features.sensor_first_active_date
+      AND (
+            features.days_sensor_active <> 0
+         OR features.prior_flood_count <> 0
+         OR features.prior_flood_count_30d <> 0
+         OR features.prior_flood_count_90d <> 0
+         OR features.prior_flood_rate_per_year <> 0
+         OR features.prior_flood_rate_30d <> 0
+         OR features.prior_flood_rate_90d <> 0
+      )
 ),
 
 recomputed AS (
@@ -52,5 +75,7 @@ window_leaks AS (
 )
 
 SELECT * FROM first_day_leaks
+UNION ALL
+SELECT * FROM first_active_day_leaks
 UNION ALL
 SELECT * FROM window_leaks

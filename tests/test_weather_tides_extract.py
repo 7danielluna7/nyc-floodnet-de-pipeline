@@ -16,6 +16,7 @@ from ingestion.weather_tides_extract import (
     parse_args,
     parse_noaa_high_low,
     parse_open_meteo_daily,
+    parse_sensor_deployed_date,
     resolve_start_date,
     transform_sensor_metadata_record,
 )
@@ -64,6 +65,7 @@ NOAA_PAYLOAD = {
 SENSOR_METADATA_RECORD = {
     "sensor_name": "BK - Richardson St/N 11th St",
     "sensor_id": "BK-richardson-st-n-11th-st-1x59w1",
+    "date_installed": "2024-06-06T00:00:00.000",
     "borough": "Brooklyn",
     "latitude": "40.718566",
     "longitude": "-73.952866",
@@ -196,4 +198,6 @@ def test_transform_sensor_metadata_record() -> None:
     assert row["sensor_id"] == "BK-richardson-st-n-11th-st-1x59w1"
     assert row["latitude"] == 40.718566
     assert row["longitude"] == -73.952866
+    assert row["date_deployed"] == date(2024, 6, 6)
+    assert parse_sensor_deployed_date({"date_deployed": "2023-09-21"}) == date(2023, 9, 21)
     assert transform_sensor_metadata_record({"sensor_name": "missing-id"}) is None

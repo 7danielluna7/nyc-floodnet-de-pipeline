@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from ingestion.socrata_extract import load_database_config
 from ingestion.weather_tides_extract import (
+    ALTER_SENSOR_METADATA_SQL,
     CREATE_TABLE_SQL,
     SENSOR_UPSERT_SQL,
     TIDES_UPSERT_SQL,
@@ -41,6 +42,7 @@ FIXTURE_SENSORS = (
         "latitude": 40.6801,
         "longitude": -73.9870,
         "tidally_influenced": "No",
+        "date_deployed": date(2024, 5, 20),
     },
     {
         "sensor_id": "Q-davenport-ct-2-07znk0",
@@ -49,6 +51,7 @@ FIXTURE_SENSORS = (
         "latitude": 40.7210,
         "longitude": -73.8440,
         "tidally_influenced": "No",
+        "date_deployed": date(2024, 5, 21),
     },
     {
         "sensor_id": "MN-example-sensor-ci0001",
@@ -57,6 +60,7 @@ FIXTURE_SENSORS = (
         "latitude": 40.7480,
         "longitude": -73.9930,
         "tidally_influenced": "No",
+        "date_deployed": date(2024, 5, 22),
     },
 )
 
@@ -75,6 +79,7 @@ def _connect() -> psycopg.Connection:
 def ensure_tables() -> None:
     with _connect() as conn:
         conn.execute(CREATE_TABLE_SQL)
+        conn.execute(ALTER_SENSOR_METADATA_SQL)
         conn.commit()
 
 
@@ -142,6 +147,7 @@ def seed_offline_fixtures(start: date, end: date) -> dict[str, int]:
 
     with _connect() as conn:
         conn.execute(CREATE_TABLE_SQL)
+        conn.execute(ALTER_SENSOR_METADATA_SQL)
         conn.commit()
         weather_n = upsert_rows(conn, WEATHER_UPSERT_SQL, weather_rows)
         tides_n = upsert_rows(conn, TIDES_UPSERT_SQL, tide_rows)

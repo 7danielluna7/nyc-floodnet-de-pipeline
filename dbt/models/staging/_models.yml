@@ -125,9 +125,11 @@ models:
           - not_null
 
   - name: stg_floodnet_sensor_metadata
-    description: FloodNet sensor coordinates used as static ML location features.
+    description: FloodNet sensor coordinates and deployment dates used as static ML location features.
     columns:
       - name: sensor_id
         data_tests:
           - unique
           - not_null
+      - name: date_deployed
+        description: Sensor install date from kb2e-tjy3 date_installed.
