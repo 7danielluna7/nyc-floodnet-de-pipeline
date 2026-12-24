@@ -1,0 +1,15 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.mypy_cache
+.ruff_cache
+dbt/target
+dbt/dbt_packages
+dbt/logs
+airflow/logs
+orchestration/logs
+.env
+*.log

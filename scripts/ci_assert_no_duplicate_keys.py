@@ -1,0 +1,103 @@
+"""Fail CI if warehouse primary keys are duplicated after incremental dbt runs."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import psycopg
+from dotenv import load_dotenv
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from ingestion.socrata_extract import load_database_config
+
+CHECKS = (
+    (
+        "raw.flood_events",
+        """
+        SELECT COUNT(*) FROM (
+            SELECT event_id
+            FROM raw.flood_events
+            GROUP BY event_id
+            HAVING COUNT(*) > 1
+        ) dupes
+        """,
+    ),
+    (
+        "raw.flood_readings",
+        """
+        SELECT COUNT(*) FROM (
+            SELECT event_id, reading_offset_secs
+            FROM raw.flood_readings
+            GROUP BY event_id, reading_offset_secs
+            HAVING COUNT(*) > 1
+        ) dupes
+        """,
+    ),
+    (
+        "marts.fct_flood_events",
+        """
+        SELECT COUNT(*) FROM (
+            SELECT event_id
+            FROM marts.fct_flood_events
+            GROUP BY event_id
+            HAVING COUNT(*) > 1
+        ) dupes
+        """,
+    ),
+    (
+        "marts.fct_flood_readings",
+        """
+        SELECT COUNT(*) FROM (
+            SELECT reading_key
+            FROM marts.fct_flood_readings
+            GROUP BY reading_key
+            HAVING COUNT(*) > 1
+        ) dupes
+        """,
+    ),
+)
+
+
+def main() -> int:
+    load_dotenv()
+    config = load_database_config()
+    failures: list[str] = []
+    with psycopg.connect(
+        host=config.host,
+        port=config.port,
+        user=config.user,
+        password=config.password,
+        dbname=config.dbname,
+    ) as conn:
+        with conn.cursor() as cur:
+            for name, sql in CHECKS:
+                cur.execute(sql)
+                duplicate_groups = int(cur.fetchone()[0])
+                print(f"duplicate_key_groups table={name} count={duplicate_groups}")
+                if duplicate_groups != 0:
+                    failures.append(name)
+
+            cur.execute("SELECT COUNT(*) FROM raw.flood_events")
+            events = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM raw.flood_readings")
+            readings = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM marts.mart_sensor_vulnerability")
+            sensors = int(cur.fetchone()[0])
+            print(
+                "warehouse_counts "
+                f"raw_events={events} raw_readings={readings} mart_sensors={sensors}"
+            )
+            if events <= 0 or readings <= 0 or sensors <= 0:
+                failures.append("empty_warehouse_tables")
+
+    if failures:
+        raise SystemExit(f"duplicate or empty warehouse checks failed: {failures}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

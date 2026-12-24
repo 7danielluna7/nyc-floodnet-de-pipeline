@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit-tests:
+    name: unit-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: pytest -v
+
+  warehouse-integration:
+    name: warehouse-integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: floodnet
+          POSTGRES_PASSWORD: floodnet_dev_password
+          POSTGRES_DB: floodnet
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U floodnet -d floodnet"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+          --health-start-period 10s
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: floodnet
+      POSTGRES_PASSWORD: floodnet_dev_password
+      POSTGRES_DB: floodnet
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Initialize warehouse schemas
+        run: python scripts/ci_init_warehouse.py
+
+      - name: Load raw events with Socrata smoke or offline fixtures
+        run: python scripts/ci_load_raw_events.py
+
+      - name: Unnest flood readings
+        run: python -m ingestion.unnest_readings
+
+      - name: dbt build
+        run: dbt build --project-dir dbt --profiles-dir dbt
+
+      - name: dbt build again to verify incremental idempotency
+        run: dbt build --project-dir dbt --profiles-dir dbt
+
+      - name: Assert zero duplicate keys
+        run: python scripts/ci_assert_no_duplicate_keys.py

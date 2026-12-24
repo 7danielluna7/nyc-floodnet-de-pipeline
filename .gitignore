@@ -73,6 +73,8 @@ airflow/unittests.cfg
 airflow.cfg
 webserver_config.py
 standalone_admin_password.txt
+orchestration/logs/
+orchestration/airflow.db
 
 # macOS
 .DS_Store
