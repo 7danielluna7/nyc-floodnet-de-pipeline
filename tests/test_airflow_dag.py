@@ -20,6 +20,7 @@ REQUIREMENTS_PATH = REPO_ROOT / "requirements.txt"
 EXPECTED_TASKS = (
     "extract_socrata_events",
     "unnest_flood_readings",
+    "extract_nyc311_drainage",
     "dbt_build_and_test",
 )
 SECRET_PATTERNS = (
@@ -112,7 +113,7 @@ def test_requirements_txt_does_not_install_apache_airflow() -> None:
     assert "apache_airflow" not in requirements
 
 
-def test_dag_spec_schedule_retries_and_linear_order() -> None:
+def test_dag_spec_schedule_retries_and_task_order() -> None:
     module = _load_dag_module()
     spec = module.DAG_SPEC
 
@@ -126,6 +127,7 @@ def test_dag_spec_schedule_retries_and_linear_order() -> None:
     assert spec["dependencies"] == [
         ["extract_socrata_events", "unnest_flood_readings"],
         ["unnest_flood_readings", "dbt_build_and_test"],
+        ["extract_nyc311_drainage", "dbt_build_and_test"],
     ]
     assert module.DEFAULT_ARGS["retries"] == 2
     assert module.DEFAULT_ARGS["retry_delay"] == timedelta(minutes=5)
@@ -142,12 +144,16 @@ def test_dag_spec_commands_use_project_modules_and_dbt_paths() -> None:
     assert "cd /opt/airflow/project" in commands["extract_socrata_events"]
     assert "python -m ingestion.unnest_readings" in commands["unnest_flood_readings"]
     assert (
+        "python -m ingestion.nyc311_extract --max-rows 5000"
+        in commands["extract_nyc311_drainage"]
+    )
+    assert (
         "dbt build --project-dir /opt/airflow/project/dbt "
         "--profiles-dir /opt/airflow/project/dbt"
     ) in commands["dbt_build_and_test"]
 
 
-def test_mocked_airflow_import_builds_linear_bash_dag(
+def test_mocked_airflow_import_builds_parallel_bash_dag(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created = _install_fake_airflow(monkeypatch)
@@ -171,12 +177,15 @@ def test_mocked_airflow_import_builds_linear_bash_dag(
 
     extract = created["tasks"]["extract_socrata_events"]
     unnest = created["tasks"]["unnest_flood_readings"]
+    nyc311 = created["tasks"]["extract_nyc311_drainage"]
     dbt = created["tasks"]["dbt_build_and_test"]
     assert extract.downstream_task_ids == ["unnest_flood_readings"]
     assert unnest.downstream_task_ids == ["dbt_build_and_test"]
+    assert nyc311.downstream_task_ids == ["dbt_build_and_test"]
     assert dbt.downstream_task_ids == []
     assert "python -m ingestion.socrata_extract" in extract.bash_command
     assert "python -m ingestion.unnest_readings" in unnest.bash_command
+    assert "python -m ingestion.nyc311_extract --max-rows 5000" in nyc311.bash_command
     assert "dbt build --project-dir /opt/airflow/project/dbt" in dbt.bash_command
     assert extract.kwargs["append_env"] is True
     assert extract.kwargs["env"]["POSTGRES_HOST"] == "postgres"

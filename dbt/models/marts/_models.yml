@@ -129,3 +129,79 @@ models:
       - name: vulnerability_rank
         data_tests:
           - not_null
+
+  - name: mart_temporary_fix_hotspots
+    description: >
+      One row per repeat 311 drainage location. temporary_fix_score (0-100)
+      averages percentile ranks for 180-day repeat count, 180-day repeat rate,
+      and ticket frequency. Rank 1 is the strongest band-aid / temporary-fix signal.
+    columns:
+      - name: normalized_location_key
+        data_tests:
+          - unique
+          - not_null
+      - name: borough
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Brooklyn
+                  - Queens
+                  - Manhattan
+                  - Bronx
+                  - Staten Island
+                  - Unknown
+      - name: primary_category
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - catch_basin
+                  - sewer_backup
+                  - street_flooding
+                  - other_drainage
+      - name: total_tickets
+        data_tests:
+          - not_null
+      - name: temporary_fix_score
+        data_tests:
+          - not_null
+      - name: temporary_fix_rank
+        data_tests:
+          - not_null
+
+  - name: mart_borough_flood_vs_311
+    description: >
+      One row per borough comparing FloodNet sensor vulnerability aggregates
+      with NYC 311 drainage ticket volume and temporary-fix hotspot counts.
+    columns:
+      - name: borough
+        data_tests:
+          - unique
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Brooklyn
+                  - Queens
+                  - Manhattan
+                  - Bronx
+                  - Staten Island
+                  - Unknown
+      - name: floodnet_sensor_count
+        data_tests:
+          - not_null
+      - name: total_flood_events
+        data_tests:
+          - not_null
+      - name: total_311_drainage_tickets
+        data_tests:
+          - not_null
+      - name: repeat_after_close_180d_count
+        data_tests:
+          - not_null
+      - name: temporary_fix_hotspot_count
+        data_tests:
+          - not_null

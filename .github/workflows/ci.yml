@@ -74,6 +74,9 @@ jobs:
       - name: Unnest flood readings
         run: python -m ingestion.unnest_readings
 
+      - name: Load NYC 311 drainage requests with Socrata smoke or offline fixtures
+        run: python scripts/ci_load_nyc311.py
+
       - name: dbt build
         run: dbt build --project-dir dbt --profiles-dir dbt
 

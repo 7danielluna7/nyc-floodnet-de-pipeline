@@ -49,3 +49,41 @@ models:
       - name: depth_inches
         data_tests:
           - not_null
+
+  - name: stg_nyc311_drainage
+    description: >
+      Cleaned NYC 311 DEP drainage tickets with normalized borough and
+      location keys, drainage category, close latency, and repeat-after-close flags.
+    columns:
+      - name: unique_key
+        data_tests:
+          - unique
+          - not_null
+      - name: created_date
+        data_tests:
+          - not_null
+      - name: borough
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Brooklyn
+                  - Queens
+                  - Manhattan
+                  - Bronx
+                  - Staten Island
+                  - Unknown
+      - name: drainage_category
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - catch_basin
+                  - sewer_backup
+                  - street_flooding
+                  - other_drainage
+      - name: normalized_location_key
+        data_tests:
+          - not_null
