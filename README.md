@@ -21,6 +21,7 @@ flowchart LR
 | --- | --- |
 | Socrata API | Source of FloodNet flood-event records |
 | Python loader | Incremental extract into `raw.flood_events` |
+| Python unnest job | Expand profile arrays from `raw.flood_events` into `raw.flood_readings` |
 | Postgres / pgvector | Local warehouse; vector search reserved for Phase 2 |
 | dbt | Staging models, star schema, and data tests |
 | Airflow / Docker | Local orchestration around the warehouse |
@@ -33,11 +34,13 @@ flowchart LR
 ├── airflow/                      # Orchestration DAGs and Airflow config (later)
 ├── dbt/                          # dbt project, models, and tests (later)
 ├── ingestion/
-│   └── socrata_extract.py        # Incremental Socrata loader into raw.flood_events
+│   ├── socrata_extract.py        # Incremental Socrata loader into raw.flood_events
+│   └── unnest_readings.py        # Unnest profile arrays into raw.flood_readings
 ├── sql/
 │   └── 01_init.sql               # Enables pgvector; creates raw, staging, marts
 ├── tests/
-│   └── test_socrata_extract.py   # Unit tests for hashing, parsing, and pagination
+│   ├── test_socrata_extract.py   # Unit tests for hashing, parsing, and pagination
+│   └── test_unnest_readings.py   # Offline tests for profile parsing and unnesting
 ├── .github/workflows/            # CI workflows (later)
 ├── docker-compose.yml            # Local Postgres 16 + pgvector
 ├── requirements.txt              # Python dependencies
@@ -99,12 +102,36 @@ docker compose exec postgres psql -U floodnet -d floodnet -c \
   'SELECT COUNT(*) AS events, MAX(flood_start_time) AS watermark FROM raw.flood_events;'
 ```
 
+## Unnest flood readings
+
+`python -m ingestion.unnest_readings` reads `raw.flood_events` in Postgres and expands the stored profile arrays into `raw.flood_readings`. It does not call Socrata. Each reading is keyed by the composite primary key `(event_id, reading_offset_secs)`, so re-runs upsert the same rows and stay idempotent.
+
+By default the job is incremental: it selects events that do not yet have readings, ordered by `flood_start_time ASC, event_id ASC`. Loads use `COPY` into a temp table and `ON CONFLICT` upserts in batches.
+
+```bash
+# Smoke test: unnest a few events already landed in raw.flood_events
+python -m ingestion.unnest_readings --limit 10
+
+# Incremental: only events that do not yet have rows in raw.flood_readings
+python -m ingestion.unnest_readings
+
+# Re-process every event and upsert readings again
+python -m ingestion.unnest_readings --full-refresh
+```
+
+Confirm unnested rows:
+
+```bash
+docker compose exec postgres psql -U floodnet -d floodnet -c \
+  'SELECT COUNT(*) AS readings, COUNT(DISTINCT event_id) AS events FROM raw.flood_readings;'
+```
+
 ## Tests
 
 Unit tests mock HTTP and do not need a live Socrata connection or Postgres:
 
 ```bash
-pytest
+pytest -v
 ```
 
 ## Dataset
@@ -117,8 +144,8 @@ pytest
 ## Roadmap
 
 1. Dockerized Postgres/pgvector, schemas, and repo layout
-2. **This change:** incremental Python ingestion from Socrata into `raw.flood_events`
-3. Unnest `flood_profile_depth_inches` / `flood_profile_time_secs` into `raw.flood_readings`
+2. Incremental Python ingestion from Socrata into `raw.flood_events`
+3. **This change:** unnest `flood_profile_depth_inches` / `flood_profile_time_secs` into `raw.flood_readings`
 4. dbt staging, star schema, and tests
 5. Airflow orchestration and GitHub Actions CI
 6. Phase 2: pgvector RAG and MCP over the warehouse
