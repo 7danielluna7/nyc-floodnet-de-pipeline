@@ -4,7 +4,7 @@
 
 Production-style data engineering pipeline for [NYC Open Data FloodNet street flooding events](https://data.cityofnewyork.us/Environment/FloodNet-Street-Flooding-Events-Measured-by-FloodN/aq7i-eu5q) (`aq7i-eu5q`).
 
-FloodNet sensors measure street-level flood depth across New York City. This repository lands those Socrata records in Postgres, unnests minute-level profiles, models a star schema with dbt, and orchestrates the warehouse with Airflow. It also extracts NYC 311 DEP drainage / catch-basin tickets and flags repeat "temporary fix / band-aid" locations. GitHub Actions runs unit tests and a warehouse integration job on every push and pull request to `main`. Phase 2A adds a pgvector + Postgres full-text hybrid RAG layer on the same warehouse.
+FloodNet sensors measure street-level flood depth across New York City. This repository lands those Socrata records in Postgres, unnests minute-level profiles, models a star schema with dbt, and orchestrates the warehouse with Airflow. It also extracts NYC 311 DEP drainage / catch-basin tickets and flags repeat "temporary fix / band-aid" locations. GitHub Actions runs unit tests and a warehouse integration job on every push and pull request to `main`. Phase 2A adds a pgvector + Postgres full-text hybrid RAG layer on the same warehouse. Phase 2B exposes that warehouse through a read-only MCP tool server.
 
 Docker runs Postgres so the warehouse behaves like a local database on your machine: the Python loader connects to `127.0.0.1:5432` using the same credentials as Compose.
 
@@ -68,6 +68,10 @@ flowchart LR
 │   ├── embeddings.py             # Local hash embedder and OpenAI-compatible provider
 │   ├── build_corpus.py           # Idempotent mart-to-document corpus builder
 │   └── hybrid_search.py          # Vector, lexical, and RRF hybrid search
+├── mcp_server/
+│   ├── db.py                     # Read-only connections, validation, parameterized SQL
+│   ├── server.py                 # FastMCP stdio tools and warehouse summary resource
+│   └── README.md                 # Cursor / Claude Desktop mcp.json setup
 ├── orchestration/
 │   ├── Dockerfile                # apache/airflow:2.10.4-python3.12 + pipeline deps
 │   ├── entrypoint.sh             # Local Airflow standalone bootstrap
@@ -81,6 +85,7 @@ flowchart LR
 │   ├── test_unnest_readings.py
 │   ├── test_nyc311_extract.py    # Offline NYC 311 transform, watermark, and pagination checks
 │   ├── test_ai_rag.py            # Embeddings, RRF, corpus ids, and hybrid search SQL
+│   ├── test_mcp_server.py        # MCP tool registration, validation, and read-only SQL
 │   └── test_airflow_dag.py       # Offline DAG parse, schedule, and task-order checks
 ├── .github/workflows/ci.yml      # unit-tests and warehouse-integration jobs
 ├── docker-compose.yml            # Postgres by default; Airflow via orchestration profile
@@ -317,6 +322,19 @@ python -m ai.hybrid_search --query "Which Queens sensors flood most during high 
 python -m ai.hybrid_search --query "Bronx repeat 311 catch basin hotspots" --borough Bronx --doc-type drainage_hotspot --json
 ```
 
+## Phase 2B read-only MCP server
+
+`python -m mcp_server.server` starts a stdio MCP server with five typed tools and one resource. Connections set `default_transaction_read_only=on` and `statement_timeout=10s`. SQL is parameterized; there is no arbitrary query tool.
+
+- `search_flood_knowledge` wraps `ai.hybrid_search`
+- `get_sensor_vulnerability` reads `marts.mart_sensor_vulnerability`
+- `get_drainage_hotspots` reads `marts.mart_temporary_fix_hotspots`
+- `get_borough_summary` reads `marts.mart_borough_flood_vs_311`
+- `predict_storm_flood_risk` scores the latest `marts.mart_ml_flood_features` state with the calibrated HistGradientBoosting pipeline
+- resource `floodnet://warehouse/summary` returns table counts and latest dates
+
+Cursor and Claude Desktop setup, including a ready-to-paste `mcp.json` snippet, lives in [`mcp_server/README.md`](mcp_server/README.md).
+
 ## Airflow orchestration
 
 Apache Airflow is isolated to Docker. It is not installed by `requirements.txt`.
@@ -355,7 +373,7 @@ docker compose --profile orchestration down
 `.github/workflows/ci.yml` runs on `push` to `main` and on `pull_request` targeting `main`.
 
 1. **unit-tests**: Python 3.12, `pip install -r requirements.txt`, `pytest -v`
-2. **warehouse-integration**: `pgvector/pgvector:pg16` service on port 5432, schema init, a bounded Socrata smoke load with a deterministic offline fixture fallback, `unnest_readings`, a bounded NYC 311 smoke load with repeat-after-close fixtures, `dbt build` twice, duplicate-key assertions, `ai.build_corpus`, and a smoke `ai.hybrid_search` query
+2. **warehouse-integration**: `pgvector/pgvector:pg16` service on port 5432, schema init, a bounded Socrata smoke load with a deterministic offline fixture fallback, `unnest_readings`, a bounded NYC 311 smoke load with repeat-after-close fixtures, `dbt build` twice, duplicate-key assertions, `ai.build_corpus`, a smoke `ai.hybrid_search` query, and a live smoke of the read-only MCP tools
 
 The offline fallback keeps CI green if Socrata is temporarily unavailable. The 311 fixtures include repeat-after-close tickets so `mart_temporary_fix_hotspots` stays non-empty even offline.
 
@@ -394,4 +412,5 @@ dbt test --project-dir dbt --profiles-dir dbt
 - [x] Airflow orchestration, GitHub Actions CI, and full-dataset benchmarks
 - [x] NYC 311 DEP drainage extractor, temporary-fix detector marts, and Airflow/CI integration
 - [x] Phase 2A: pgvector + Postgres full-text hybrid RAG with Reciprocal Rank Fusion
-- [ ] Phase 2B: MCP tool server and CI eval harness over the warehouse
+- [x] Phase 2B: read-only MCP tool server over the warehouse, RAG corpus, and flood-risk model
+- [ ] Phase 2B follow-on: CI eval harness over MCP answers
