@@ -88,3 +88,9 @@ jobs:
 
       - name: Assert zero duplicate keys
         run: python scripts/ci_assert_no_duplicate_keys.py
+
+      - name: Build hybrid RAG corpus
+        run: python -m ai.build_corpus
+
+      - name: Smoke hybrid search against pgvector HNSW and GIN
+        run: python -m ai.hybrid_search --query "Which Queens sensors flood most during high tides?" --top-k 5 --mode hybrid

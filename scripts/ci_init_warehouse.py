@@ -14,13 +14,16 @@ if str(REPO_ROOT) not in sys.path:
 
 from ingestion.socrata_extract import load_database_config
 
-INIT_SQL_PATH = Path(__file__).resolve().parents[1] / "sql" / "01_init.sql"
+SQL_DIR = Path(__file__).resolve().parents[1] / "sql"
+INIT_SQL_PATHS = (
+    SQL_DIR / "01_init.sql",
+    SQL_DIR / "02_ai_rag.sql",
+)
 
 
 def main() -> int:
     load_dotenv()
     config = load_database_config()
-    sql = INIT_SQL_PATH.read_text(encoding="utf-8")
     with psycopg.connect(
         host=config.host,
         port=config.port,
@@ -30,8 +33,9 @@ def main() -> int:
         autocommit=True,
     ) as conn:
         with conn.cursor() as cur:
-            cur.execute(sql)
-    print(f"initialized_warehouse sql={INIT_SQL_PATH}")
+            for sql_path in INIT_SQL_PATHS:
+                cur.execute(sql_path.read_text(encoding="utf-8"))
+                print(f"initialized_warehouse sql={sql_path}")
     return 0
 
 
