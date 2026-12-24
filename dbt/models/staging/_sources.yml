@@ -75,7 +75,9 @@ sources:
               - unique
               - not_null
       - name: floodnet_sensor_metadata
-        description: FloodNet sensor deployment coordinates from NYC Open Data kb2e-tjy3.
+        description: >
+          FloodNet sensor deployment coordinates and install dates from NYC Open
+          Data kb2e-tjy3. date_deployed is mapped from the live date_installed field.
         columns:
           - name: sensor_id
             data_tests:

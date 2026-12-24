@@ -93,8 +93,15 @@ CREATE TABLE IF NOT EXISTS raw.floodnet_sensor_metadata (
     latitude DOUBLE PRECISION,
     longitude DOUBLE PRECISION,
     tidally_influenced TEXT,
+    date_deployed DATE,
     ingested_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+"""
+
+# Existing local warehouses created before date_deployed must upgrade in place.
+ALTER_SENSOR_METADATA_SQL = """
+ALTER TABLE raw.floodnet_sensor_metadata
+    ADD COLUMN IF NOT EXISTS date_deployed DATE;
 """
 
 WEATHER_UPSERT_SQL = """
@@ -153,6 +160,7 @@ INSERT INTO raw.floodnet_sensor_metadata (
     latitude,
     longitude,
     tidally_influenced,
+    date_deployed,
     ingested_at
 ) VALUES (
     %(sensor_id)s,
@@ -161,6 +169,7 @@ INSERT INTO raw.floodnet_sensor_metadata (
     %(latitude)s,
     %(longitude)s,
     %(tidally_influenced)s,
+    %(date_deployed)s,
     NOW()
 )
 ON CONFLICT (sensor_id) DO UPDATE SET
@@ -169,6 +178,7 @@ ON CONFLICT (sensor_id) DO UPDATE SET
     latitude = EXCLUDED.latitude,
     longitude = EXCLUDED.longitude,
     tidally_influenced = EXCLUDED.tidally_influenced,
+    date_deployed = EXCLUDED.date_deployed,
     ingested_at = NOW();
 """
 
@@ -404,6 +414,16 @@ def parse_noaa_high_low(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def parse_sensor_deployed_date(record: Mapping[str, Any]) -> date | None:
+    """Read the live kb2e-tjy3 install date.
+
+    The 2026-12-24 schema check found ``date_installed`` on every metadata row
+    (for example ``2024-06-06T00:00:00.000``). ``date_deployed`` is accepted as
+    an alias if NYC Open Data later renames the field.
+    """
+    return parse_iso_date(record.get("date_installed") or record.get("date_deployed"))
+
+
 def transform_sensor_metadata_record(record: Mapping[str, Any]) -> dict[str, Any] | None:
     """Map one kb2e-tjy3 JSON object onto raw.floodnet_sensor_metadata."""
     sensor_id = optional_text(record.get("sensor_id"))
@@ -417,6 +437,7 @@ def transform_sensor_metadata_record(record: Mapping[str, Any]) -> dict[str, Any
         "latitude": parse_float(record.get("latitude")),
         "longitude": parse_float(record.get("longitude")),
         "tidally_influenced": optional_text(record.get("tidally_influenced")),
+        "date_deployed": parse_sensor_deployed_date(record),
     }
 
 
@@ -509,6 +530,7 @@ def connect(database: DatabaseConfig) -> psycopg.Connection[Any]:
 def ensure_tables(conn: psycopg.Connection[Any]) -> None:
     with conn.cursor() as cur:
         cur.execute(CREATE_TABLE_SQL)
+        cur.execute(ALTER_SENSOR_METADATA_SQL)
     conn.commit()
 
 

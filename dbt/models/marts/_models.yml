@@ -209,7 +209,9 @@ models:
   - name: mart_ml_flood_features
     description: >
       Leak-free gold ML mart with one row per active sensor and observed weather
-      date in the FloodNet window. Historical sensor features use only prior days.
+      date on or after the sensor first became active. Historical sensor features
+      use only prior days. Pre-deployment dates are excluded so they are not
+      treated as fake non-flood observations.
     columns:
       - name: sensor_id
         data_tests:
@@ -222,6 +224,12 @@ models:
         data_tests:
           - not_null
       - name: borough
+        data_tests:
+          - not_null
+      - name: sensor_first_active_date
+        data_tests:
+          - not_null
+      - name: days_sensor_active
         data_tests:
           - not_null
       - name: did_flood
@@ -243,5 +251,14 @@ models:
         data_tests:
           - not_null
       - name: prior_flood_count_90d
+        data_tests:
+          - not_null
+      - name: prior_flood_rate_per_year
+        data_tests:
+          - not_null
+      - name: prior_flood_rate_30d
+        data_tests:
+          - not_null
+      - name: prior_flood_rate_90d
         data_tests:
           - not_null
