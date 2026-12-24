@@ -36,7 +36,8 @@ LOGGER = logging.getLogger("ingestion.nyc311_extract")
 
 SOCRATA_DATASET_URL = "https://data.cityofnewyork.us/resource/erm2-nwe9.json"
 DEFAULT_PAGE_SIZE = 1000
-DEFAULT_LOOKBACK = "2020-11-01T00:00:00.000"
+DEFAULT_LOOKBACK = "2020-10-01T00:00:00.000"
+DEFAULT_START = DEFAULT_LOOKBACK
 AGENCY_FILTER = "DEP"
 COMPLAINT_TYPE_FILTER = "Sewer"
 
@@ -68,6 +69,9 @@ CREATE INDEX IF NOT EXISTS nyc311_drainage_requests_created_date_idx
 
 CREATE INDEX IF NOT EXISTS nyc311_drainage_requests_borough_zip_idx
     ON raw.nyc311_drainage_requests (borough, incident_zip);
+
+CREATE INDEX IF NOT EXISTS nyc311_drainage_requests_lat_lon_idx
+    ON raw.nyc311_drainage_requests (latitude, longitude);
 """
 
 UPSERT_SQL = """
@@ -221,22 +225,44 @@ def transform_311_records(records: Iterable[Mapping[str, Any]]) -> list[dict[str
     return rows
 
 
+def _escape_soql_literal(value: str) -> str:
+    return value.replace("'", "''")
+
+
 def build_311_query_params(
     *,
     watermark: str | None,
     limit: int,
-    offset: int,
+    offset: int = 0,
+    inclusive_start: bool = False,
+    cursor_created: str | None = None,
+    cursor_key: str | None = None,
 ) -> dict[str, str | int]:
-    """Build Socrata SODA query parameters for one DEP Sewer page."""
+    """Build Socrata SODA query parameters for one DEP Sewer page.
+
+    Full historical pulls use keyset pagination on ``(created_date, unique_key)``
+    so deep ``$offset`` scans are unnecessary. ``offset`` is retained for
+    compatibility with older callers and smoke tests.
+    """
     where = f"agency='{AGENCY_FILTER}' AND complaint_type='{COMPLAINT_TYPE_FILTER}'"
-    if watermark:
-        where = f"{where} AND created_date > '{watermark}'"
-    return {
+    if cursor_created and cursor_key:
+        created_literal = _escape_soql_literal(cursor_created)
+        key_literal = _escape_soql_literal(cursor_key)
+        where = (
+            f"{where} AND (created_date > '{created_literal}' OR "
+            f"(created_date = '{created_literal}' AND unique_key > '{key_literal}'))"
+        )
+    elif watermark:
+        operator = ">=" if inclusive_start else ">"
+        where = f"{where} AND created_date {operator} '{_escape_soql_literal(watermark)}'"
+    params: dict[str, str | int] = {
         "$limit": limit,
-        "$offset": offset,
         "$order": "created_date ASC, unique_key ASC",
         "$where": where,
     }
+    if not (cursor_created and cursor_key):
+        params["$offset"] = offset
+    return params
 
 
 def resolve_311_watermark(
@@ -245,15 +271,46 @@ def resolve_311_watermark(
     since: str | None,
     table_watermark: Any,
 ) -> str | None:
-    """Resolve the exclusive created_date lower bound for this extract."""
+    """Resolve the created_date lower bound for this extract.
+
+    ``--since`` and incremental table watermarks stay exclusive. An empty table
+    or ``--full-refresh`` starts at the inclusive historical floor
+    ``2020-10-01``.
+    """
     if since:
         return format_socrata_timestamp(since)
     if full_refresh:
-        return None
+        return DEFAULT_LOOKBACK
     formatted = format_socrata_timestamp(table_watermark)
     if formatted:
         return formatted
     return DEFAULT_LOOKBACK
+
+
+def resolve_311_inclusive_start(
+    *,
+    full_refresh: bool,
+    since: str | None,
+    table_watermark: Any,
+) -> bool:
+    """Default and full-refresh historical pulls include 2020-10-01 itself."""
+    if since:
+        return False
+    if full_refresh:
+        return True
+    return format_socrata_timestamp(table_watermark) is None
+
+
+def page_cursor(page: Sequence[Mapping[str, Any]]) -> tuple[str, str] | None:
+    """Return the keyset cursor for the last row of a Socrata page."""
+    if not page:
+        return None
+    last = page[-1]
+    created = format_socrata_timestamp(last.get("created_date"))
+    unique_key = optional_text(last.get("unique_key"))
+    if not created or not unique_key:
+        return None
+    return created, unique_key
 
 
 def _retry_delay_seconds(attempt: int, response: requests.Response | None) -> float:
@@ -327,16 +384,30 @@ def iter_311_pages(
     timeout_seconds: float = HTTP_TIMEOUT_SECONDS,
     max_rows: int | None = None,
     sleeper: Any = time.sleep,
+    inclusive_start: bool = False,
 ) -> Iterator[list[dict[str, Any]]]:
-    """Yield Socrata pages until a short page, empty page, or max_rows."""
+    """Yield Socrata pages until a short page, empty page, or max_rows.
+
+    After the first page, pagination advances with a ``(created_date, unique_key)``
+    keyset cursor. Offset is used only when a page cannot provide that cursor.
+    """
     offset = 0
     fetched = 0
+    cursor_created: str | None = None
+    cursor_key: str | None = None
     while True:
         remaining = None if max_rows is None else max_rows - fetched
         if remaining is not None and remaining <= 0:
             return
         limit = page_size if remaining is None else min(page_size, remaining)
-        params = build_311_query_params(watermark=watermark, limit=limit, offset=offset)
+        params = build_311_query_params(
+            watermark=watermark,
+            limit=limit,
+            offset=offset,
+            inclusive_start=inclusive_start,
+            cursor_created=cursor_created,
+            cursor_key=cursor_key,
+        )
         page = fetch_page(
             session,
             params=params,
@@ -350,7 +421,14 @@ def iter_311_pages(
         fetched += len(page)
         if len(page) < limit:
             return
-        offset += len(page)
+        cursor = page_cursor(page)
+        if cursor is None:
+            offset += len(page)
+            cursor_created = None
+            cursor_key = None
+            continue
+        cursor_created, cursor_key = cursor
+        offset = 0
 
 
 def connect(database: DatabaseConfig) -> psycopg.Connection[Any]:
@@ -415,9 +493,15 @@ def run_extract(
             since=config.since,
             table_watermark=table_watermark,
         )
+        inclusive_start = resolve_311_inclusive_start(
+            full_refresh=config.full_refresh,
+            since=config.since,
+            table_watermark=table_watermark,
+        )
         LOGGER.info(
-            "starting_extract watermark=%s full_refresh=%s since=%s page_size=%s max_rows=%s",
+            "starting_extract watermark=%s inclusive_start=%s full_refresh=%s since=%s page_size=%s max_rows=%s",
             watermark,
+            inclusive_start,
             config.full_refresh,
             config.since,
             config.page_size,
@@ -431,6 +515,7 @@ def run_extract(
             headers=headers,
             timeout_seconds=config.timeout_seconds,
             max_rows=config.max_rows,
+            inclusive_start=inclusive_start,
         ):
             rows_fetched += len(page)
             transformed = transform_311_records(page)
@@ -474,7 +559,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--full-refresh",
         action="store_true",
-        help="Ignore the table watermark and the default 2020-11-01 lookback.",
+        help="Ignore the table watermark and reload from the inclusive 2020-10-01 historical floor.",
     )
     parser.add_argument(
         "--since",

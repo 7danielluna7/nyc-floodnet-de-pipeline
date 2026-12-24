@@ -162,7 +162,7 @@ docker compose exec postgres psql -U floodnet -d floodnet -c \
 
 Server-side `$where` keeps only `agency='DEP'` and `complaint_type='Sewer'`, which covers catch-basin clogging, sewer backups, street flooding, and related drainage descriptors. Pages are ordered by `created_date ASC, unique_key ASC`.
 
-On a normal run the exclusive watermark is `SELECT MAX(created_date) FROM raw.nyc311_drainage_requests`. If the table is empty and `--since` is omitted, the loader starts at `2020-11-01T00:00:00.000` so the first pull matches the FloodNet window instead of scanning older tickets.
+On a normal run the exclusive watermark is `SELECT MAX(created_date) FROM raw.nyc311_drainage_requests`. If the table is empty and `--since` is omitted, the loader starts at the inclusive historical floor `2020-10-01T00:00:00.000`. Full historical pages use keyset pagination on `(created_date, unique_key)`. GitHub Actions CI keeps its bounded smoke load (`--max-rows` via `scripts/ci_load_nyc311.py`).
 
 ```bash
 # Incremental load into the Docker warehouse
