@@ -1,0 +1,131 @@
+version: 2
+
+models:
+  - name: dim_sensor
+    description: One row per FloodNet sensor with borough and observed flood window.
+    columns:
+      - name: sensor_id
+        data_tests:
+          - unique
+          - not_null
+      - name: borough
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Brooklyn
+                  - Queens
+                  - Manhattan
+                  - Bronx
+                  - Staten Island
+                  - Unknown
+      - name: total_events
+        data_tests:
+          - not_null
+
+  - name: dim_date
+    description: Calendar dimension covering observed flood event and reading dates.
+    columns:
+      - name: date_key
+        data_tests:
+          - unique
+          - not_null
+      - name: date_day
+        data_tests:
+          - unique
+          - not_null
+      - name: season
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Winter
+                  - Spring
+                  - Summer
+                  - Fall
+
+  - name: fct_flood_events
+    description: Incremental fact table with one row per flood event.
+    columns:
+      - name: event_id
+        data_tests:
+          - unique
+          - not_null
+      - name: sensor_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_sensor')
+                field: sensor_id
+      - name: date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+  - name: fct_flood_readings
+    description: Incremental fact table with one row per minute-level sensor reading.
+    columns:
+      - name: reading_key
+        data_tests:
+          - unique
+          - not_null
+      - name: event_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_flood_events')
+                field: event_id
+      - name: sensor_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_sensor')
+                field: sensor_id
+      - name: date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+
+  - name: mart_sensor_vulnerability
+    description: >
+      Drainage-bottleneck mart with one row per sensor. vulnerability_score
+      (0-100) averages percentile ranks for recurrence, drainage time,
+      p90 depth, and p90 rise rate. vulnerability_rank 1 is the most vulnerable.
+    columns:
+      - name: sensor_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_sensor')
+                field: sensor_id
+      - name: borough
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - Brooklyn
+                  - Queens
+                  - Manhattan
+                  - Bronx
+                  - Staten Island
+                  - Unknown
+      - name: vulnerability_score
+        data_tests:
+          - not_null
+      - name: vulnerability_rank
+        data_tests:
+          - not_null

@@ -1,0 +1,35 @@
+name: nyc_floodnet
+version: "1.0.0"
+config-version: 2
+profile: nyc_floodnet
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+  - target
+  - dbt_packages
+  - logs
+
+models:
+  nyc_floodnet:
+    staging:
+      +schema: staging
+      +materialized: view
+    marts:
+      +schema: marts
+      +materialized: table
+      fct_flood_events:
+        +materialized: incremental
+        +unique_key: event_id
+        +incremental_strategy: delete+insert
+        +on_schema_change: sync_all_columns
+      fct_flood_readings:
+        +materialized: incremental
+        +unique_key: reading_key
+        +incremental_strategy: delete+insert
+        +on_schema_change: sync_all_columns

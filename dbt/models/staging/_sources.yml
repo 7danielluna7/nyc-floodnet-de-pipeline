@@ -1,0 +1,46 @@
+version: 2
+
+sources:
+  - name: raw
+    description: Bronze landing tables populated by the Python ingestion jobs.
+    schema: raw
+    tables:
+      - name: flood_events
+        description: One QC'd FloodNet street-flood event per sensor, keyed by event_id.
+        columns:
+          - name: event_id
+            description: SHA-256 of sensor_id and flood_start_time.
+            data_tests:
+              - unique
+              - not_null
+          - name: sensor_id
+            data_tests:
+              - not_null
+          - name: flood_start_time
+            data_tests:
+              - not_null
+      - name: flood_readings
+        description: >
+          Minute-level depth readings unnested from event profile arrays.
+          Primary key is the composite (event_id, reading_offset_secs),
+          enforced by tests/assert_raw_flood_readings_pk.sql.
+        columns:
+          - name: event_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'flood_events')
+                    field: event_id
+          - name: reading_offset_secs
+            data_tests:
+              - not_null
+          - name: sensor_id
+            data_tests:
+              - not_null
+          - name: reading_time
+            data_tests:
+              - not_null
+          - name: depth_inches
+            data_tests:
+              - not_null
