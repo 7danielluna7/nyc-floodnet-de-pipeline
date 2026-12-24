@@ -4,7 +4,7 @@
 
 Production-style data engineering pipeline for [NYC Open Data FloodNet street flooding events](https://data.cityofnewyork.us/Environment/FloodNet-Street-Flooding-Events-Measured-by-FloodN/aq7i-eu5q) (`aq7i-eu5q`).
 
-FloodNet sensors measure street-level flood depth across New York City. This repository lands those Socrata records in Postgres, unnests minute-level profiles, models a star schema with dbt, and orchestrates the warehouse with Airflow. It also extracts NYC 311 DEP drainage / catch-basin tickets and flags repeat "temporary fix / band-aid" locations. GitHub Actions runs unit tests and a warehouse integration job on every push and pull request to `main`. Phase 2 will add a pgvector RAG layer and an MCP interface on the same warehouse.
+FloodNet sensors measure street-level flood depth across New York City. This repository lands those Socrata records in Postgres, unnests minute-level profiles, models a star schema with dbt, and orchestrates the warehouse with Airflow. It also extracts NYC 311 DEP drainage / catch-basin tickets and flags repeat "temporary fix / band-aid" locations. GitHub Actions runs unit tests and a warehouse integration job on every push and pull request to `main`. Phase 2A adds a pgvector + Postgres full-text hybrid RAG layer on the same warehouse.
 
 Docker runs Postgres so the warehouse behaves like a local database on your machine: the Python loader connects to `127.0.0.1:5432` using the same credentials as Compose.
 
@@ -24,6 +24,11 @@ flowchart LR
   F --> G[(mart_sensor_vulnerability)]
   F --> M[(mart_temporary_fix_hotspots)]
   F --> N[(mart_borough_flood_vs_311)]
+  G --> O[ai.build_corpus]
+  M --> O
+  N --> O
+  O --> P[(ai.knowledge_documents)]
+  P --> Q[ai.hybrid_search<br/>vector + lexical RRF]
   H[Airflow<br/>nyc_floodnet_daily_pipeline] --> B
   H --> D
   H --> K
@@ -39,7 +44,7 @@ flowchart LR
 | Socrata API | Source of FloodNet flood-event records and NYC 311 DEP Sewer tickets |
 | Python extract | Incremental load into `raw.flood_events` and `raw.nyc311_drainage_requests` |
 | Python unnest | Expand profile arrays into `raw.flood_readings` |
-| Postgres / pgvector | Local warehouse; vector search reserved for Phase 2 |
+| Postgres / pgvector | Local warehouse plus `ai.knowledge_documents` hybrid RAG corpus |
 | dbt | Staging models, star schema, vulnerability mart, temporary-fix detector, and data tests |
 | Airflow | Daily DAG with FloodNet extract/unnest in parallel with NYC 311 extract, then `dbt_build_and_test` |
 | GitHub Actions | Unit tests plus warehouse integration with incremental dbt rebuilds |
@@ -59,17 +64,23 @@ flowchart LR
 │   ├── socrata_extract.py        # Incremental Socrata loader into raw.flood_events
 │   ├── unnest_readings.py        # Unnest profile arrays into raw.flood_readings
 │   └── nyc311_extract.py         # Incremental NYC 311 DEP Sewer loader
+├── ai/
+│   ├── embeddings.py             # Local hash embedder and OpenAI-compatible provider
+│   ├── build_corpus.py           # Idempotent mart-to-document corpus builder
+│   └── hybrid_search.py          # Vector, lexical, and RRF hybrid search
 ├── orchestration/
 │   ├── Dockerfile                # apache/airflow:2.10.4-python3.12 + pipeline deps
 │   ├── entrypoint.sh             # Local Airflow standalone bootstrap
 │   └── dags/floodnet_pipeline_dag.py
 ├── scripts/                      # CI warehouse init, fixture fallback, and key checks
 ├── sql/
-│   └── 01_init.sql               # Enables pgvector; creates raw, staging, marts
+│   ├── 01_init.sql               # Enables pgvector; creates raw, staging, marts, ai
+│   └── 02_ai_rag.sql             # knowledge_documents table, HNSW, and GIN indexes
 ├── tests/
 │   ├── test_socrata_extract.py
 │   ├── test_unnest_readings.py
 │   ├── test_nyc311_extract.py    # Offline NYC 311 transform, watermark, and pagination checks
+│   ├── test_ai_rag.py            # Embeddings, RRF, corpus ids, and hybrid search SQL
 │   └── test_airflow_dag.py       # Offline DAG parse, schedule, and task-order checks
 ├── .github/workflows/ci.yml      # unit-tests and warehouse-integration jobs
 ├── docker-compose.yml            # Postgres by default; Airflow via orchestration profile
@@ -292,6 +303,20 @@ Real Top 5 rows from `marts.mart_temporary_fix_hotspots`:
 | 4 | `2265 WESTCHESTER AVENUE` | Bronx | 10462 | `sewer_backup` | 6 | 4 | 80.0% | 75.97 |
 | 5 | `168-34 JAMAICA AVENUE` | Queens | 11432 | `sewer_backup` | 5 | 4 | 100.0% | 75.76 |
 
+## Phase 2A hybrid RAG
+
+After `dbt build`, `python -m ai.build_corpus` reads `marts.mart_sensor_vulnerability`, `marts.mart_temporary_fix_hotspots`, and `marts.mart_borough_flood_vs_311` and upserts citation-ready documents into `ai.knowledge_documents`. Document ids are deterministic (`sensor:<sensor_id>`, `hotspot:<borough>:<address_slug>`, `borough:<borough>`), so re-runs stay idempotent.
+
+The default embedder is `LocalHashEmbedder` (384-d signed feature hashing, no API key). Set `EMBEDDING_PROVIDER=openai` plus `EMBEDDING_API_KEY` / `OPENAI_API_KEY`, `EMBEDDING_BASE_URL`, and `EMBEDDING_MODEL` to swap in an OpenAI-compatible embedding endpoint without changing retrieval code.
+
+`python -m ai.hybrid_search` supports `--mode vector`, `--mode lexical`, and the default `--mode hybrid`, which fuses the two ranked lists with Reciprocal Rank Fusion (`1/(k + rank)`, default `k=60`). Optional `--borough` and `--doc-type` filters are bound as SQL parameters.
+
+```bash
+python -m ai.build_corpus
+python -m ai.hybrid_search --query "Which Queens sensors flood most during high tides?" --top-k 5 --mode hybrid
+python -m ai.hybrid_search --query "Bronx repeat 311 catch basin hotspots" --borough Bronx --doc-type drainage_hotspot --json
+```
+
 ## Airflow orchestration
 
 Apache Airflow is isolated to Docker. It is not installed by `requirements.txt`.
@@ -330,7 +355,7 @@ docker compose --profile orchestration down
 `.github/workflows/ci.yml` runs on `push` to `main` and on `pull_request` targeting `main`.
 
 1. **unit-tests**: Python 3.12, `pip install -r requirements.txt`, `pytest -v`
-2. **warehouse-integration**: `pgvector/pgvector:pg16` service on port 5432, schema init, a bounded Socrata smoke load with a deterministic offline fixture fallback, `unnest_readings`, a bounded NYC 311 smoke load with repeat-after-close fixtures, `dbt build` twice, and duplicate-key assertions
+2. **warehouse-integration**: `pgvector/pgvector:pg16` service on port 5432, schema init, a bounded Socrata smoke load with a deterministic offline fixture fallback, `unnest_readings`, a bounded NYC 311 smoke load with repeat-after-close fixtures, `dbt build` twice, duplicate-key assertions, `ai.build_corpus`, and a smoke `ai.hybrid_search` query
 
 The offline fallback keeps CI green if Socrata is temporarily unavailable. The 311 fixtures include repeat-after-close tickets so `mart_temporary_fix_hotspots` stays non-empty even offline.
 
@@ -368,4 +393,5 @@ dbt test --project-dir dbt --profiles-dir dbt
 - [x] dbt staging, star schema, `mart_sensor_vulnerability`, and tests
 - [x] Airflow orchestration, GitHub Actions CI, and full-dataset benchmarks
 - [x] NYC 311 DEP drainage extractor, temporary-fix detector marts, and Airflow/CI integration
-- [ ] Phase 2: pgvector hybrid RAG, MCP tool server, and CI eval harness over the warehouse
+- [x] Phase 2A: pgvector + Postgres full-text hybrid RAG with Reciprocal Rank Fusion
+- [ ] Phase 2B: MCP tool server and CI eval harness over the warehouse
