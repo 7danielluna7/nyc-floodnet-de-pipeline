@@ -52,7 +52,7 @@ BOROUGHS = (
     "Unknown",
 )
 
-NUMERIC_FEATURES = (
+PR10_NUMERIC_FEATURES = (
     "latitude",
     "longitude",
     "month",
@@ -78,6 +78,15 @@ NUMERIC_FEATURES = (
     "prior_avg_drain_mins",
     "days_since_last_flood",
 )
+
+NEARBY_311_FEATURES = (
+    "nearby_311_tickets_500m_7d",
+    "nearby_311_tickets_500m_30d",
+    "nearby_311_tickets_500m_90d",
+    "nearby_311_catch_basin_500m_30d",
+)
+
+NUMERIC_FEATURES = PR10_NUMERIC_FEATURES + NEARBY_311_FEATURES
 
 FEATURE_QUERY = """
 SELECT
@@ -110,9 +119,18 @@ SELECT
     prior_avg_max_depth_inches,
     prior_avg_drain_mins,
     days_since_last_flood,
+    nearby_311_tickets_500m_7d,
+    nearby_311_tickets_500m_30d,
+    nearby_311_tickets_500m_90d,
+    nearby_311_catch_basin_500m_30d,
     did_flood
 FROM marts.mart_ml_flood_features
 ORDER BY obs_date, sensor_id
+"""
+
+MAX_311_DATE_QUERY = """
+SELECT MAX(created_date)::DATE AS max_created_date
+FROM raw.nyc311_drainage_requests
 """
 
 SENSOR_NAME_QUERY = """
@@ -245,23 +263,26 @@ def _to_float(value: Any) -> float:
     return float(value)
 
 
-def feature_names() -> list[str]:
-    names = list(NUMERIC_FEATURES)
+def feature_names(numeric_features: Sequence[str] = NUMERIC_FEATURES) -> list[str]:
+    names = list(numeric_features)
     names.extend(f"borough_{borough.replace(' ', '_').lower()}" for borough in BOROUGHS)
     return names
 
 
-def rows_to_matrix(rows: Sequence[Mapping[str, Any]]) -> tuple[np.ndarray, np.ndarray]:
+def rows_to_matrix(
+    rows: Sequence[Mapping[str, Any]],
+    numeric_features: Sequence[str] = NUMERIC_FEATURES,
+) -> tuple[np.ndarray, np.ndarray]:
     features: list[list[float]] = []
     labels: list[int] = []
     for row in rows:
-        values = [_to_float(row.get(name)) for name in NUMERIC_FEATURES]
+        values = [_to_float(row.get(name)) for name in numeric_features]
         borough = str(row.get("borough") or "Unknown")
         values.extend(1.0 if borough == candidate else 0.0 for candidate in BOROUGHS)
         features.append(values)
         labels.append(int(row.get("did_flood") or 0))
     if not features:
-        return np.empty((0, len(feature_names()))), np.empty((0,), dtype=int)
+        return np.empty((0, len(feature_names(numeric_features)))), np.empty((0,), dtype=int)
     return np.asarray(features, dtype=float), np.asarray(labels, dtype=int)
 
 
@@ -410,15 +431,16 @@ def _labels_have_both_classes(labels: np.ndarray) -> bool:
 
 def fit_calibrated_hist_gradient_boosting(
     train_rows: Sequence[Mapping[str, Any]],
+    numeric_features: Sequence[str] = NUMERIC_FEATURES,
 ) -> CalibratedBoostingModel:
     """Fit HGB on the earlier train slice and calibrate on the last train slice.
 
     Calibration never sees the held-out test window, so there is zero future leakage.
     """
     fit_rows, calibration_rows = chronological_calibration_split(train_rows)
-    x_fit, y_fit = rows_to_matrix(fit_rows)
+    x_fit, y_fit = rows_to_matrix(fit_rows, numeric_features)
     if not _labels_have_both_classes(y_fit):
-        x_all, y_all = rows_to_matrix(train_rows)
+        x_all, y_all = rows_to_matrix(train_rows, numeric_features)
         base = fit_hist_gradient_boosting(x_all, y_all)
         return CalibratedBoostingModel(base, None, None)
 
@@ -426,7 +448,7 @@ def fit_calibrated_hist_gradient_boosting(
     if not calibration_rows:
         return CalibratedBoostingModel(base, None, None)
 
-    x_cal, y_cal = rows_to_matrix(calibration_rows)
+    x_cal, y_cal = rows_to_matrix(calibration_rows, numeric_features)
     if not _labels_have_both_classes(y_cal):
         return CalibratedBoostingModel(base, None, None)
 
@@ -441,9 +463,13 @@ def fit_calibrated_hist_gradient_boosting(
     return CalibratedBoostingModel(base, calibrator, "sigmoid")
 
 
-def logistic_top_coefficients(model: Pipeline, top_n: int = 10) -> list[tuple[str, float]]:
+def logistic_top_coefficients(
+    model: Pipeline,
+    top_n: int = 10,
+    numeric_features: Sequence[str] = NUMERIC_FEATURES,
+) -> list[tuple[str, float]]:
     coefs = model.named_steps["clf"].coef_[0]
-    names = feature_names()
+    names = feature_names(numeric_features)
     ranked = sorted(zip(names, coefs, strict=True), key=lambda item: abs(item[1]), reverse=True)
     return [(name, float(weight)) for name, weight in ranked[:top_n]]
 
@@ -452,7 +478,8 @@ def boosting_top_importances(
     model: CalibratedBoostingModel | HistGradientBoostingClassifier,
     x_test: np.ndarray,
     y_test: np.ndarray,
-    top_n: int = 10,
+    top_n: int | None = 10,
+    numeric_features: Sequence[str] = NUMERIC_FEATURES,
 ) -> list[tuple[str, float]]:
     if x_test.shape[0] == 0 or len(np.unique(y_test)) < 2:
         return []
@@ -468,13 +495,16 @@ def boosting_top_importances(
         random_state=42,
         scoring="average_precision",
     )
-    names = feature_names()
+    names = feature_names(numeric_features)
     ranked = sorted(
         zip(names, result.importances_mean, strict=True),
         key=lambda item: item[1],
         reverse=True,
     )
-    return [(name, float(weight)) for name, weight in ranked[:top_n]]
+    ranked_pairs = [(name, float(weight)) for name, weight in ranked]
+    if top_n is None:
+        return ranked_pairs
+    return ranked_pairs[:top_n]
 
 
 def format_metric(value: float | None) -> str:
@@ -524,6 +554,244 @@ def connect_warehouse() -> psycopg.Connection[Any]:
         dbname=config.dbname,
         row_factory=dict_row,
     )
+
+
+def load_max_311_created_date(conn: psycopg.Connection[Any] | None = None) -> date | None:
+    owns_conn = conn is None
+    if conn is None:
+        conn = connect_warehouse()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(MAX_311_DATE_QUERY)
+            row = cur.fetchone()
+    except Exception as exc:
+        LOGGER.warning("max_311_created_date_unavailable error=%s", exc)
+        return None
+    finally:
+        if owns_conn:
+            conn.close()
+    if not row:
+        return None
+    value = row["max_created_date"] if isinstance(row, Mapping) else row[0]
+    if value is None:
+        return None
+    return as_date(value)
+
+
+def filter_rows_and_scores(
+    rows: Sequence[Mapping[str, Any]],
+    scores: np.ndarray,
+    *,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> tuple[list[Mapping[str, Any]], np.ndarray, np.ndarray]:
+    kept_rows: list[Mapping[str, Any]] = []
+    kept_scores: list[float] = []
+    kept_labels: list[int] = []
+    for row, score in zip(rows, scores, strict=True):
+        obs_date = as_date(row["obs_date"])
+        if start_date is not None and obs_date < start_date:
+            continue
+        if end_date is not None and obs_date > end_date:
+            continue
+        kept_rows.append(row)
+        kept_scores.append(float(score))
+        kept_labels.append(int(row.get("did_flood") or 0))
+    return (
+        kept_rows,
+        np.asarray(kept_labels, dtype=int),
+        np.asarray(kept_scores, dtype=float),
+    )
+
+
+def fit_feature_set_models(
+    train_rows: Sequence[Mapping[str, Any]],
+    numeric_features: Sequence[str],
+) -> tuple[Pipeline, CalibratedBoostingModel]:
+    x_train, y_train = rows_to_matrix(train_rows, numeric_features)
+    logistic = fit_logistic(x_train, y_train)
+    boosting = fit_calibrated_hist_gradient_boosting(train_rows, numeric_features)
+    return logistic, boosting
+
+
+def score_feature_set(
+    model: Pipeline | CalibratedBoostingModel,
+    test_rows: Sequence[Mapping[str, Any]],
+    numeric_features: Sequence[str],
+) -> np.ndarray:
+    x_test, _y_test = rows_to_matrix(test_rows, numeric_features)
+    return model.predict_proba(x_test)[:, 1]
+
+
+def evaluate_holdout(
+    test_rows: Sequence[Mapping[str, Any]],
+    scores: np.ndarray,
+    *,
+    end_date: date | None = None,
+) -> dict[str, Any]:
+    filtered_rows, y_true, filtered_scores = filter_rows_and_scores(
+        test_rows,
+        scores,
+        end_date=end_date,
+    )
+    metrics = evaluate_scores(filtered_rows, y_true, filtered_scores)
+    metrics["test_rows"] = len(filtered_rows)
+    metrics["test_positives"] = int(np.sum(y_true == 1)) if y_true.size else 0
+    if filtered_rows:
+        metrics["min_obs_date"] = min(as_date(row["obs_date"]) for row in filtered_rows).isoformat()
+        metrics["max_obs_date"] = max(as_date(row["obs_date"]) for row in filtered_rows).isoformat()
+    else:
+        metrics["min_obs_date"] = None
+        metrics["max_obs_date"] = None
+    return metrics
+
+
+def nearby_311_importance_ranks(
+    importances: Sequence[tuple[str, float]],
+) -> list[dict[str, Any]]:
+    ranks: list[dict[str, Any]] = []
+    lookup = {name: index for index, (name, _weight) in enumerate(importances, start=1)}
+    weights = {name: weight for name, weight in importances}
+    for name in NEARBY_311_FEATURES:
+        ranks.append(
+            {
+                "feature": name,
+                "rank": lookup.get(name),
+                "importance": weights.get(name),
+                "feature_count": len(importances),
+            }
+        )
+    return ranks
+
+
+def run_ablation(
+    rows: Sequence[Mapping[str, Any]],
+    split_date: date,
+    max_311_date: date | None,
+) -> dict[str, Any]:
+    """Compare PR #10 features against PR #11 311 features on the same holdout."""
+    train_rows, test_rows = chronological_split(rows, split_date)
+    summary: dict[str, Any] = {
+        "split_date": split_date.isoformat(),
+        "max_311_created_date": max_311_date.isoformat() if max_311_date else None,
+        "train_rows": len(train_rows),
+        "full_holdout": {},
+        "covered_holdout": {},
+        "full_importances": [],
+        "covered_importances": [],
+        "nearby_311_ranks_full": [],
+        "nearby_311_ranks_covered": [],
+        "message": None,
+    }
+    if not train_rows or not test_rows:
+        summary["message"] = "Ablation skipped because the chronological split is empty."
+        return summary
+    y_train = np.asarray([int(row.get("did_flood") or 0) for row in train_rows], dtype=int)
+    y_test = np.asarray([int(row.get("did_flood") or 0) for row in test_rows], dtype=int)
+    if int(np.sum(y_train == 1)) == 0 or int(np.sum(y_test == 1)) == 0:
+        summary["message"] = "Ablation skipped because train or test has no positive labels."
+        return summary
+
+    pr10_logistic, pr10_boosting = fit_feature_set_models(train_rows, PR10_NUMERIC_FEATURES)
+    pr11_logistic, pr11_boosting = fit_feature_set_models(train_rows, NUMERIC_FEATURES)
+    scored = {
+        "pr10_logistic_regression": score_feature_set(
+            pr10_logistic, test_rows, PR10_NUMERIC_FEATURES
+        ),
+        "pr10_hist_gradient_boosting": score_feature_set(
+            pr10_boosting, test_rows, PR10_NUMERIC_FEATURES
+        ),
+        "pr11_logistic_regression": score_feature_set(
+            pr11_logistic, test_rows, NUMERIC_FEATURES
+        ),
+        "pr11_hist_gradient_boosting": score_feature_set(
+            pr11_boosting, test_rows, NUMERIC_FEATURES
+        ),
+    }
+    summary["full_holdout"] = {
+        name: evaluate_holdout(test_rows, scores) for name, scores in scored.items()
+    }
+    if max_311_date is not None:
+        summary["covered_holdout"] = {
+            name: evaluate_holdout(test_rows, scores, end_date=max_311_date)
+            for name, scores in scored.items()
+        }
+        covered_rows, covered_y, _covered_scores = filter_rows_and_scores(
+            test_rows,
+            scored["pr11_hist_gradient_boosting"],
+            end_date=max_311_date,
+        )
+        x_covered, _ = rows_to_matrix(covered_rows, NUMERIC_FEATURES)
+        summary["covered_importances"] = boosting_top_importances(
+            pr11_boosting,
+            x_covered,
+            covered_y,
+            top_n=None,
+            numeric_features=NUMERIC_FEATURES,
+        )
+        summary["nearby_311_ranks_covered"] = nearby_311_importance_ranks(
+            summary["covered_importances"]
+        )
+
+    x_test, y_test_matrix = rows_to_matrix(test_rows, NUMERIC_FEATURES)
+    summary["full_importances"] = boosting_top_importances(
+        pr11_boosting,
+        x_test,
+        y_test_matrix,
+        top_n=None,
+        numeric_features=NUMERIC_FEATURES,
+    )
+    summary["nearby_311_ranks_full"] = nearby_311_importance_ranks(summary["full_importances"])
+    return summary
+
+
+def print_ablation_table(title: str, results: Mapping[str, Mapping[str, Any]]) -> None:
+    print(title)
+    headers = (
+        "model",
+        "PR-AUC",
+        "ROC-AUC",
+        "Brier",
+        "P@20",
+        "rain_R@20",
+        "test_rows",
+        "positives",
+    )
+    print(" | ".join(f"{header:>28}" if header == "model" else f"{header:>10}" for header in headers))
+    print("-" * 120)
+    for name, metrics in results.items():
+        row = (
+            f"{name:>28}",
+            f"{format_metric(metrics.get('pr_auc')):>10}",
+            f"{format_metric(metrics.get('roc_auc')):>10}",
+            f"{format_metric(metrics.get('brier_score')):>10}",
+            f"{format_metric(metrics.get('precision_at_20')):>10}",
+            f"{format_metric(metrics.get('high_rain_daily_recall_at_20')):>10}",
+            f"{str(metrics.get('test_rows', 'n/a')):>10}",
+            f"{str(metrics.get('test_positives', 'n/a')):>10}",
+        )
+        print(" | ".join(row))
+
+
+def print_importance_ranks(
+    title: str,
+    importances: Sequence[tuple[str, float]],
+    nearby_ranks: Sequence[Mapping[str, Any]],
+) -> None:
+    if not importances:
+        return
+    print(title)
+    for index, (name, weight) in enumerate(importances, start=1):
+        marker = "  <--- nearby_311" if name in NEARBY_311_FEATURES else ""
+        print(f"  {index:>2}. {name}: {weight:.6f}{marker}")
+    print("nearby_311_feature_ranks")
+    for item in nearby_ranks:
+        rank = item.get("rank")
+        importance = item.get("importance")
+        importance_text = "n/a" if importance is None else f"{float(importance):.6f}"
+        print(
+            f"  {item['feature']}: rank={rank}/{item['feature_count']} importance={importance_text}"
+        )
 
 
 def load_feature_rows(conn: psycopg.Connection[Any] | None = None) -> list[dict[str, Any]]:
@@ -747,6 +1015,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="ISO date used for month/day_of_year/is_hurricane_season. Defaults to today.",
     )
+    parser.add_argument(
+        "--ablation",
+        action="store_true",
+        help="Compare the PR #10 feature set with the PR #11 500m rolling 311 features.",
+    )
     return parser.parse_args(argv)
 
 
@@ -807,8 +1080,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if split_date is None:
         raise ValueError("--split-date must be an ISO date YYYY-MM-DD")
 
-    rows = load_feature_rows()
-    LOGGER.info("loaded_feature_rows count=%s split_date=%s", len(rows), split_date)
+    conn = connect_warehouse()
+    try:
+        rows = load_feature_rows(conn)
+        max_311_date = load_max_311_created_date(conn)
+    finally:
+        conn.close()
+    LOGGER.info(
+        "loaded_feature_rows count=%s split_date=%s max_311_created_date=%s",
+        len(rows),
+        split_date,
+        max_311_date,
+    )
     summary = run_benchmark(rows, split_date)
 
     print(
@@ -836,6 +1119,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("top_hist_gradient_boosting_permutation_importance")
         for name, weight in summary["boosting_importances"]:
             print(f"  {name}: {weight:.6f}")
+
+    ablation = run_ablation(rows, split_date, max_311_date)
+    print(
+        "ablation split_date={split_date} max_311_created_date={max_311_created_date} "
+        "train_rows={train_rows}".format(**ablation)
+    )
+    if ablation["message"]:
+        print(ablation["message"])
+    if ablation["full_holdout"]:
+        sample = next(iter(ablation["full_holdout"].values()))
+        print_ablation_table(
+            "ablation_full_2026_holdout "
+            f"{sample.get('min_obs_date')} -> {sample.get('max_obs_date')}",
+            ablation["full_holdout"],
+        )
+        print_importance_ranks(
+            "ablation_full_2026_permutation_importance",
+            ablation["full_importances"],
+            ablation["nearby_311_ranks_full"],
+        )
+    if ablation["covered_holdout"]:
+        sample = next(iter(ablation["covered_holdout"].values()))
+        print_ablation_table(
+            "ablation_311_covered_2026_holdout "
+            f"{sample.get('min_obs_date')} -> {sample.get('max_obs_date')}",
+            ablation["covered_holdout"],
+        )
+        print_importance_ranks(
+            "ablation_311_covered_2026_permutation_importance",
+            ablation["covered_importances"],
+            ablation["nearby_311_ranks_covered"],
+        )
     return 0
 
 

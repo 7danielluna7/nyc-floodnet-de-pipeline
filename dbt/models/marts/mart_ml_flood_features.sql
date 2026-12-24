@@ -175,6 +175,143 @@ borough_311 AS (
         temporary_fix_hotspot_count,
         repeat_after_close_180d_count
     FROM {{ ref('mart_borough_flood_vs_311') }}
+),
+
+tickets_geo AS (
+    SELECT
+        unique_key,
+        created_date::DATE AS ticket_date,
+        latitude,
+        longitude,
+        CASE
+            WHEN descriptor ILIKE '%Catch Basin%' THEN 1
+            ELSE 0
+        END AS is_catch_basin
+    FROM {{ ref('stg_nyc311_drainage') }}
+    WHERE latitude IS NOT NULL
+      AND longitude IS NOT NULL
+),
+
+sensor_coords AS (
+    SELECT DISTINCT
+        sensor_id,
+        latitude,
+        longitude
+    FROM sensors
+    WHERE latitude IS NOT NULL
+      AND longitude IS NOT NULL
+),
+
+nearby_pairs AS (
+    SELECT
+        sensor_coords.sensor_id,
+        tickets_geo.ticket_date,
+        tickets_geo.unique_key,
+        tickets_geo.is_catch_basin,
+        (
+            6371000.0 * 2.0 * ASIN(
+                SQRT(
+                    POWER(SIN(RADIANS(tickets_geo.latitude - sensor_coords.latitude) / 2.0), 2)
+                    + COS(RADIANS(sensor_coords.latitude))
+                    * COS(RADIANS(tickets_geo.latitude))
+                    * POWER(SIN(RADIANS(tickets_geo.longitude - sensor_coords.longitude) / 2.0), 2)
+                )
+            )
+        ) AS distance_m
+    FROM sensor_coords
+    INNER JOIN tickets_geo
+        ON ABS(tickets_geo.latitude - sensor_coords.latitude) <= 0.005
+       AND ABS(tickets_geo.longitude - sensor_coords.longitude) <= 0.007
+),
+
+nearby_within_500m AS (
+    SELECT
+        sensor_id,
+        ticket_date,
+        unique_key,
+        is_catch_basin
+    FROM nearby_pairs
+    WHERE distance_m <= 500.0
+),
+
+daily_nearby_311 AS (
+    SELECT
+        sensor_id,
+        ticket_date,
+        COUNT(*) AS nearby_311_tickets_on_date,
+        SUM(is_catch_basin) AS nearby_311_catch_basin_on_date
+    FROM nearby_within_500m
+    GROUP BY sensor_id, ticket_date
+),
+
+calendar_bounds AS (
+    SELECT
+        MIN(obs_date) - 90 AS min_feature_date,
+        MAX(obs_date) AS max_feature_date
+    FROM obs_window
+),
+
+feature_calendar AS (
+    SELECT generated.obs_date::DATE AS obs_date
+    FROM calendar_bounds
+    CROSS JOIN generate_series(
+        calendar_bounds.min_feature_date,
+        calendar_bounds.max_feature_date,
+        INTERVAL '1 day'
+    ) AS generated(obs_date)
+    WHERE calendar_bounds.min_feature_date IS NOT NULL
+),
+
+sensor_daily_311 AS (
+    SELECT
+        sensor_coords.sensor_id,
+        feature_calendar.obs_date,
+        COALESCE(daily_nearby_311.nearby_311_tickets_on_date, 0) AS nearby_311_tickets_on_date,
+        COALESCE(daily_nearby_311.nearby_311_catch_basin_on_date, 0) AS nearby_311_catch_basin_on_date
+    FROM sensor_coords
+    CROSS JOIN feature_calendar
+    LEFT JOIN daily_nearby_311
+        ON sensor_coords.sensor_id = daily_nearby_311.sensor_id
+       AND feature_calendar.obs_date = daily_nearby_311.ticket_date
+),
+
+nearby_311_windows AS (
+    SELECT
+        sensor_id,
+        obs_date,
+        COALESCE(
+            SUM(nearby_311_tickets_on_date) OVER (
+                PARTITION BY sensor_id
+                ORDER BY obs_date
+                ROWS BETWEEN 7 PRECEDING AND 1 PRECEDING
+            ),
+            0
+        ) AS nearby_311_tickets_500m_7d,
+        COALESCE(
+            SUM(nearby_311_tickets_on_date) OVER (
+                PARTITION BY sensor_id
+                ORDER BY obs_date
+                ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING
+            ),
+            0
+        ) AS nearby_311_tickets_500m_30d,
+        COALESCE(
+            SUM(nearby_311_tickets_on_date) OVER (
+                PARTITION BY sensor_id
+                ORDER BY obs_date
+                ROWS BETWEEN 90 PRECEDING AND 1 PRECEDING
+            ),
+            0
+        ) AS nearby_311_tickets_500m_90d,
+        COALESCE(
+            SUM(nearby_311_catch_basin_on_date) OVER (
+                PARTITION BY sensor_id
+                ORDER BY obs_date
+                ROWS BETWEEN 30 PRECEDING AND 1 PRECEDING
+            ),
+            0
+        ) AS nearby_311_catch_basin_500m_30d
+    FROM sensor_daily_311
 )
 
 SELECT
@@ -218,6 +355,10 @@ SELECT
     prior_features.prior_avg_max_depth_inches,
     prior_features.prior_avg_drain_mins,
     prior_features.days_since_last_flood,
+    COALESCE(nearby_311_windows.nearby_311_tickets_500m_7d, 0) AS nearby_311_tickets_500m_7d,
+    COALESCE(nearby_311_windows.nearby_311_tickets_500m_30d, 0) AS nearby_311_tickets_500m_30d,
+    COALESCE(nearby_311_windows.nearby_311_tickets_500m_90d, 0) AS nearby_311_tickets_500m_90d,
+    COALESCE(nearby_311_windows.nearby_311_catch_basin_500m_30d, 0) AS nearby_311_catch_basin_500m_30d,
     prior_features.did_flood,
     prior_features.event_count_on_date,
     prior_features.max_depth_inches
@@ -228,3 +369,6 @@ LEFT JOIN {{ ref('stg_nyc_daily_tides') }} AS tides
     ON prior_features.obs_date = tides.obs_date
 LEFT JOIN borough_311
     ON prior_features.borough = borough_311.borough
+LEFT JOIN nearby_311_windows
+    ON prior_features.sensor_id = nearby_311_windows.sensor_id
+   AND prior_features.obs_date = nearby_311_windows.obs_date

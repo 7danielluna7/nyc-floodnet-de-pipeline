@@ -262,3 +262,15 @@ models:
       - name: prior_flood_rate_90d
         data_tests:
           - not_null
+      - name: nearby_311_tickets_500m_7d
+        data_tests:
+          - not_null
+      - name: nearby_311_tickets_500m_30d
+        data_tests:
+          - not_null
+      - name: nearby_311_tickets_500m_90d
+        data_tests:
+          - not_null
+      - name: nearby_311_catch_basin_500m_30d
+        data_tests:
+          - not_null

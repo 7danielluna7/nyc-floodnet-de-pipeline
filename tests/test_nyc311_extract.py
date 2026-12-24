@@ -13,9 +13,11 @@ from ingestion.nyc311_extract import (
     build_311_query_params,
     build_extract_config,
     iter_311_pages,
+    page_cursor,
     parse_args,
     parse_float,
     parse_timestamp,
+    resolve_311_inclusive_start,
     resolve_311_watermark,
     transform_311_record,
 )
@@ -175,17 +177,39 @@ def test_query_params_without_watermark_still_filter_dep_sewer() -> None:
 
 def test_query_params_with_watermark() -> None:
     params = build_311_query_params(
-        watermark="2020-11-01T00:00:00.000",
+        watermark="2020-10-01T00:00:00.000",
         limit=500,
         offset=1000,
     )
     assert params["$where"] == (
         "agency='DEP' AND complaint_type='Sewer' "
-        "AND created_date > '2020-11-01T00:00:00.000'"
+        "AND created_date > '2020-10-01T00:00:00.000'"
     )
     assert params["$limit"] == 500
     assert params["$offset"] == 1000
     assert params["$order"] == "created_date ASC, unique_key ASC"
+
+
+def test_query_params_inclusive_historical_start_and_keyset_cursor() -> None:
+    inclusive = build_311_query_params(
+        watermark="2020-10-01T00:00:00.000",
+        limit=1000,
+        inclusive_start=True,
+    )
+    assert "created_date >= '2020-10-01T00:00:00.000'" in str(inclusive["$where"])
+    cursor = build_311_query_params(
+        watermark="2020-10-01T00:00:00.000",
+        limit=1000,
+        inclusive_start=True,
+        cursor_created="2021-01-02T03:04:05.000",
+        cursor_key="52792116",
+    )
+    assert "$offset" not in cursor
+    assert cursor["$where"] == (
+        "agency='DEP' AND complaint_type='Sewer' AND "
+        "(created_date > '2021-01-02T03:04:05.000' OR "
+        "(created_date = '2021-01-02T03:04:05.000' AND unique_key > '52792116'))"
+    )
 
 
 def test_resolve_watermark_default_lookback_and_since() -> None:
@@ -194,12 +218,24 @@ def test_resolve_watermark_default_lookback_and_since() -> None:
         resolve_311_watermark(full_refresh=False, since=None, table_watermark=None)
         == DEFAULT_LOOKBACK
     )
-    assert DEFAULT_LOOKBACK == "2020-11-01T00:00:00.000"
+    assert DEFAULT_LOOKBACK == "2020-10-01T00:00:00.000"
+    assert resolve_311_inclusive_start(
+        full_refresh=False, since=None, table_watermark=None
+    )
     assert (
         resolve_311_watermark(full_refresh=False, since=None, table_watermark=table_value)
         == "2024-06-01T12:00:00.000"
     )
-    assert resolve_311_watermark(full_refresh=True, since=None, table_watermark=table_value) is None
+    assert not resolve_311_inclusive_start(
+        full_refresh=False, since=None, table_watermark=table_value
+    )
+    assert (
+        resolve_311_watermark(full_refresh=True, since=None, table_watermark=table_value)
+        == DEFAULT_LOOKBACK
+    )
+    assert resolve_311_inclusive_start(
+        full_refresh=True, since=None, table_watermark=table_value
+    )
     assert (
         resolve_311_watermark(
             full_refresh=True,
@@ -243,17 +279,21 @@ def test_cli_defaults_and_flags() -> None:
 def test_pagination_stops_when_page_is_short() -> None:
     session = FakeSession(
         [
-            [{"unique_key": "a"}, {"unique_key": "b"}],
-            [{"unique_key": "c"}],
+            [
+                {"unique_key": "a", "created_date": "2020-10-01T06:59:00.000"},
+                {"unique_key": "b", "created_date": "2020-10-01T07:10:00.000"},
+            ],
+            [{"unique_key": "c", "created_date": "2020-10-02T08:00:00.000"}],
         ]
     )
     pages = list(
         iter_311_pages(
             session,  # type: ignore[arg-type]
-            watermark="2020-11-01T00:00:00.000",
+            watermark="2020-10-01T00:00:00.000",
             page_size=2,
             headers={"Accept": "application/json"},
             sleeper=lambda _seconds: None,
+            inclusive_start=True,
         )
     )
 
@@ -264,14 +304,24 @@ def test_pagination_stops_when_page_is_short() -> None:
     assert session.calls[0]["params"]["$limit"] == 2
     assert session.calls[0]["params"]["$where"] == (
         "agency='DEP' AND complaint_type='Sewer' "
-        "AND created_date > '2020-11-01T00:00:00.000'"
+        "AND created_date >= '2020-10-01T00:00:00.000'"
     )
-    assert session.calls[1]["params"]["$offset"] == 2
+    assert "$offset" not in session.calls[1]["params"]
+    assert "unique_key > 'b'" in session.calls[1]["params"]["$where"]
     assert session.pages == []
+    assert page_cursor(pages[0]) == ("2020-10-01T07:10:00.000", "b")
 
 
 def test_pagination_stops_on_empty_page() -> None:
-    session = FakeSession([[{"unique_key": "a"}, {"unique_key": "b"}], []])
+    session = FakeSession(
+        [
+            [
+                {"unique_key": "a", "created_date": "2024-01-01T00:00:00.000"},
+                {"unique_key": "b", "created_date": "2024-01-01T00:01:00.000"},
+            ],
+            [],
+        ]
+    )
     pages = list(
         iter_311_pages(
             session,  # type: ignore[arg-type]

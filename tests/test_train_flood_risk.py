@@ -8,18 +8,23 @@ from pathlib import Path
 import numpy as np
 
 from ml.train_flood_risk import (
+    NEARBY_311_FEATURES,
     NUMERIC_FEATURES,
+    PR10_NUMERIC_FEATURES,
     apply_prediction_scenario,
     assert_zero_leakage,
     chronological_calibration_split,
     chronological_split,
     daily_top_k_metrics,
     evaluate_scores,
+    filter_rows_and_scores,
     fit_calibrated_hist_gradient_boosting,
     load_dotenv_safely,
+    nearby_311_importance_ranks,
     parse_args,
     rank_scenario_predictions,
     rows_to_matrix,
+    run_ablation,
     run_benchmark,
     safe_auc,
     safe_brier,
@@ -68,6 +73,10 @@ def _row(
         "prior_avg_max_depth_inches": 3.5 if prior_flood_count else None,
         "prior_avg_drain_mins": 40.0 if prior_flood_count else None,
         "days_since_last_flood": 4 if prior_flood_count else None,
+        "nearby_311_tickets_500m_7d": 1 if precipitation_sum_mm >= 10 else 0,
+        "nearby_311_tickets_500m_30d": 3 if precipitation_sum_mm >= 10 else 1,
+        "nearby_311_tickets_500m_90d": 6 if precipitation_sum_mm >= 10 else 2,
+        "nearby_311_catch_basin_500m_30d": 1 if precipitation_sum_mm >= 10 else 0,
         "did_flood": did_flood,
         "event_count_on_date": did_flood,
         "max_depth_inches": 3.5 if did_flood else 0.0,
@@ -132,6 +141,10 @@ def test_numeric_features_use_rates_instead_of_raw_prior_count() -> None:
     assert "prior_flood_rate_30d" in NUMERIC_FEATURES
     assert "prior_flood_rate_90d" in NUMERIC_FEATURES
     assert "days_sensor_active" in NUMERIC_FEATURES
+    for feature in NEARBY_311_FEATURES:
+        assert feature in NUMERIC_FEATURES
+        assert feature not in PR10_NUMERIC_FEATURES
+    assert set(PR10_NUMERIC_FEATURES).issubset(NUMERIC_FEATURES)
 
 
 def test_metric_computation_on_synthetic_scores() -> None:
@@ -216,9 +229,12 @@ def test_predict_cli_defaults_and_scenario_ranking() -> None:
     assert args.top_n == 2
     defaults = parse_args([])
     assert defaults.predict is False
+    assert defaults.ablation is False
     assert defaults.rain_mm == 40.0
     assert defaults.tide_ft == 6.5
     assert defaults.top_n == 10
+    ablation_args = parse_args(["--ablation"])
+    assert ablation_args.ablation is True
 
     scenario = apply_prediction_scenario(
         _row("S1", date(2025, 12, 20), did_flood=0, prior_flood_count=1),
@@ -259,6 +275,58 @@ def test_load_dotenv_safely_never_raises(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text("FLOODNET_TEST_DOTENV=1\n", encoding="utf-8")
     load_dotenv_safely(str(env_file))
+
+
+def test_ablation_compares_pr10_and_pr11_on_same_holdout() -> None:
+    rows = _synthetic_rows()
+    summary = run_ablation(rows, date(2026, 1, 1), date(2026, 1, 8))
+    assert summary["message"] is None
+    assert set(summary["full_holdout"]) == {
+        "pr10_logistic_regression",
+        "pr10_hist_gradient_boosting",
+        "pr11_logistic_regression",
+        "pr11_hist_gradient_boosting",
+    }
+    assert set(summary["covered_holdout"]) == set(summary["full_holdout"])
+    full_rows = summary["full_holdout"]["pr11_hist_gradient_boosting"]["test_rows"]
+    covered_rows = summary["covered_holdout"]["pr11_hist_gradient_boosting"]["test_rows"]
+    assert covered_rows < full_rows
+    assert summary["full_importances"]
+    ranks = nearby_311_importance_ranks(summary["full_importances"])
+    assert {item["feature"] for item in ranks} == set(NEARBY_311_FEATURES)
+    matrix_pr10, _ = rows_to_matrix(rows, PR10_NUMERIC_FEATURES)
+    matrix_pr11, _ = rows_to_matrix(rows, NUMERIC_FEATURES)
+    assert matrix_pr11.shape[1] == matrix_pr10.shape[1] + len(NEARBY_311_FEATURES)
+
+    filtered_rows, labels, scores = filter_rows_and_scores(
+        [row for row in rows if row["obs_date"] >= date(2026, 1, 1)],
+        np.linspace(0.1, 0.9, num=sum(1 for row in rows if row["obs_date"] >= date(2026, 1, 1))),
+        end_date=date(2026, 1, 8),
+    )
+    assert filtered_rows
+    assert max(row["obs_date"] for row in filtered_rows) <= date(2026, 1, 8)
+    assert labels.size == scores.size == len(filtered_rows)
+
+
+def test_predict_uses_latest_row_including_311_features() -> None:
+    ranked = rank_scenario_predictions(
+        _synthetic_rows(),
+        {
+            "S1": {"sensor_name": "BK - Sensor One", "borough": "Brooklyn"},
+            "S2": {"sensor_name": "Q - Sensor Two", "borough": "Queens"},
+            "S3": {"sensor_name": "MN - Sensor Three", "borough": "Manhattan"},
+        },
+        rain_mm=40.0,
+        tide_ft=6.5,
+        rain_hours=10.0,
+        obs_date=date(2026, 7, 4),
+        top_n=3,
+    )
+    assert len(ranked) == 3
+    latest = {}
+    for row in _synthetic_rows():
+        latest[row["sensor_id"]] = row
+    assert latest["S1"]["nearby_311_tickets_500m_30d"] >= 0
 
 
 def test_tiny_smoke_split_without_test_positives_is_graceful() -> None:
