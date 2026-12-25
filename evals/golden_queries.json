@@ -1,0 +1,383 @@
+{
+  "version": 1,
+  "description": "Domain-grounded FloodNet / NYC 311 eval suite. Retrieval relevance is scored from warehouse metadata with no LLM or API key. Recall@5 uses min(|gold|, 5) so broad borough queries stay auditable.",
+  "retrieval": [
+    {
+      "id": "ret-queens-sensors-high-tides",
+      "query": "Which Queens sensors flood most during high tides?",
+      "profiles": ["full", "ci"],
+      "top_k": 5,
+      "doc_type": "sensor_profile",
+      "relevance": {
+        "expected_doc_types": ["sensor_profile"],
+        "expected_borough": "Queens",
+        "expected_doc_id_prefixes": ["sensor:"],
+        "expected_keywords": ["Queens", "flood"],
+        "keyword_match": "all",
+        "skip_if_no_relevant": true
+      }
+    },
+    {
+      "id": "ret-brooklyn-sensor-hoyt",
+      "query": "BK Hoyt St 5th St FloodNet sensor vulnerability profile",
+      "profiles": ["full", "ci"],
+      "top_k": 5,
+      "borough": "Brooklyn",
+      "doc_type": "sensor_profile",
+      "relevance": {
+        "expected_doc_types": ["sensor_profile"],
+        "expected_borough": "Brooklyn",
+        "expected_doc_id_prefixes": ["sensor:"],
+        "expected_keywords": ["Hoyt"],
+        "keyword_match": "any",
+        "skip_if_no_relevant": true
+      }
+    },
+    {
+      "id": "ret-queens-sensor-davenport",
+      "query": "Q Davenport Ct 2 Queens FloodNet sensor flood events",
+      "profiles": ["ci"],
+      "top_k": 5,
+      "borough": "Queens",
+      "doc_type": "sensor_profile",
+      "relevance": {
+        "expected_doc_types": ["sensor_profile"],
+        "expected_borough": "Queens",
+        "expected_doc_id_prefixes": ["sensor:"],
+        "expected_keywords": ["Davenport"],
+        "keyword_match": "any",
+        "skip_if_no_relevant": true
+      }
+    },
+    {
+      "id": "ret-queens-sensor-woodhull",
+      "query": "Q Woodhull Ave 193rd St Queens FloodNet sensor vulnerability",
+      "profiles": ["full"],
+      "top_k": 5,
+      "borough": "Queens",
+      "doc_type": "sensor_profile",
+      "relevance": {
+        "expected_doc_types": ["sensor_profile"],
+        "expected_borough": "Queens",
+        "expected_doc_ids": ["sensor:Q-woodhull-ave-193rd-st-2msf80"],
+        "expected_keywords": ["Woodhull"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-queens-sensor-boulevard-broadway",
+      "query": "Queens Blvd Broadway FloodNet sensor flood depth",
+      "profiles": ["full"],
+      "top_k": 5,
+      "borough": "Queens",
+      "doc_type": "sensor_profile",
+      "relevance": {
+        "expected_doc_types": ["sensor_profile"],
+        "expected_borough": "Queens",
+        "expected_doc_ids": ["sensor:Q-queens-boulevard-broadway-20q4s0"],
+        "expected_keywords": ["Broadway"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-staten-island-boundary-sensor",
+      "query": "SI Boundary Ave Hamden Ave Staten Island FloodNet sensor",
+      "profiles": ["full"],
+      "top_k": 5,
+      "borough": "Staten Island",
+      "doc_type": "sensor_profile",
+      "relevance": {
+        "expected_doc_types": ["sensor_profile"],
+        "expected_borough": "Staten Island",
+        "expected_doc_ids": ["sensor:SI-hamden-ave-boundary-ave-2x8ck0"],
+        "expected_keywords": ["Boundary", "Hamden"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-queens-sensor-beach-84",
+      "query": "Q Beach 84 St Queens FloodNet sensor flood events",
+      "profiles": ["full"],
+      "top_k": 5,
+      "borough": "Queens",
+      "doc_type": "sensor_profile",
+      "relevance": {
+        "expected_doc_types": ["sensor_profile"],
+        "expected_borough": "Queens",
+        "expected_doc_ids": ["sensor:Q-beach-84-st-0me680"],
+        "expected_keywords": ["Beach 84"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-manhattan-sensor-profiles",
+      "query": "Manhattan FloodNet sensor vulnerability drain time",
+      "profiles": ["full", "ci"],
+      "top_k": 5,
+      "borough": "Manhattan",
+      "doc_type": "sensor_profile",
+      "relevance": {
+        "expected_doc_types": ["sensor_profile"],
+        "expected_borough": "Manhattan",
+        "expected_doc_id_prefixes": ["sensor:"],
+        "expected_keywords": ["Manhattan"],
+        "keyword_match": "any",
+        "skip_if_no_relevant": true
+      }
+    },
+    {
+      "id": "ret-brooklyn-hoyt-hotspot",
+      "query": "100 Hoyt Street Brooklyn repeat NYC 311 drainage hotspot",
+      "profiles": ["full", "ci"],
+      "top_k": 5,
+      "borough": "Brooklyn",
+      "doc_type": "drainage_hotspot",
+      "relevance": {
+        "expected_doc_types": ["drainage_hotspot"],
+        "expected_borough": "Brooklyn",
+        "expected_doc_id_prefixes": ["hotspot:"],
+        "expected_keywords": ["Hoyt"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-queens-davenport-hotspot",
+      "query": "80 Davenport Court Queens sewer backup repeat 311 hotspot",
+      "profiles": ["full", "ci"],
+      "top_k": 5,
+      "borough": "Queens",
+      "doc_type": "drainage_hotspot",
+      "relevance": {
+        "expected_doc_types": ["drainage_hotspot"],
+        "expected_borough": "Queens",
+        "expected_doc_id_prefixes": ["hotspot:"],
+        "expected_keywords": ["Davenport"],
+        "keyword_match": "any",
+        "skip_if_no_relevant": true
+      }
+    },
+    {
+      "id": "ret-bronx-elder-avenue-hotspot",
+      "query": "1043 Elder Avenue Bronx sewer backup temporary fix hotspot",
+      "profiles": ["full"],
+      "top_k": 5,
+      "borough": "Bronx",
+      "doc_type": "drainage_hotspot",
+      "relevance": {
+        "expected_doc_types": ["drainage_hotspot"],
+        "expected_borough": "Bronx",
+        "expected_doc_id_prefixes": ["hotspot:"],
+        "expected_keywords": ["Elder"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-brooklyn-lee-avenue-hotspot",
+      "query": "196 Lee Avenue Brooklyn catch basin repeat drainage hotspot",
+      "profiles": ["full"],
+      "top_k": 5,
+      "borough": "Brooklyn",
+      "doc_type": "drainage_hotspot",
+      "relevance": {
+        "expected_doc_types": ["drainage_hotspot"],
+        "expected_borough": "Brooklyn",
+        "expected_doc_id_prefixes": ["hotspot:"],
+        "expected_keywords": ["Lee Avenue"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-queens-jamaica-avenue-hotspot",
+      "query": "Jamaica Avenue Queens sewer backup temporary-fix hotspot",
+      "profiles": ["full"],
+      "top_k": 5,
+      "borough": "Queens",
+      "doc_type": "drainage_hotspot",
+      "relevance": {
+        "expected_doc_types": ["drainage_hotspot"],
+        "expected_borough": "Queens",
+        "expected_doc_id_prefixes": ["hotspot:"],
+        "expected_keywords": ["Jamaica"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-bronx-repeat-311-hotspots",
+      "query": "Bronx repeat 311 catch basin hotspots",
+      "profiles": ["full"],
+      "top_k": 5,
+      "borough": "Bronx",
+      "doc_type": "drainage_hotspot",
+      "relevance": {
+        "expected_doc_types": ["drainage_hotspot"],
+        "expected_borough": "Bronx",
+        "expected_doc_id_prefixes": ["hotspot:"],
+        "expected_keywords": ["Bronx", "311"],
+        "keyword_match": "all"
+      }
+    },
+    {
+      "id": "ret-queens-borough-summary",
+      "query": "Queens borough flood versus NYC 311 drainage summary",
+      "profiles": ["full", "ci"],
+      "top_k": 5,
+      "doc_type": "borough_summary",
+      "relevance": {
+        "expected_doc_types": ["borough_summary"],
+        "expected_borough": "Queens",
+        "expected_doc_ids": ["borough:Queens"],
+        "expected_doc_id_prefixes": ["borough:"],
+        "expected_keywords": ["Queens"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-brooklyn-borough-summary",
+      "query": "Brooklyn borough FloodNet sensors and 311 drainage tickets",
+      "profiles": ["full", "ci"],
+      "top_k": 5,
+      "borough": "Brooklyn",
+      "doc_type": "borough_summary",
+      "relevance": {
+        "expected_doc_types": ["borough_summary"],
+        "expected_borough": "Brooklyn",
+        "expected_doc_ids": ["borough:Brooklyn"],
+        "expected_keywords": ["Brooklyn"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-manhattan-borough-summary",
+      "query": "Manhattan borough flood versus NYC 311 drainage summary",
+      "profiles": ["full", "ci"],
+      "top_k": 5,
+      "doc_type": "borough_summary",
+      "relevance": {
+        "expected_doc_types": ["borough_summary"],
+        "expected_borough": "Manhattan",
+        "expected_doc_ids": ["borough:Manhattan"],
+        "expected_keywords": ["Manhattan"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-bronx-borough-summary",
+      "query": "Bronx borough flood versus NYC 311 drainage summary",
+      "profiles": ["full"],
+      "top_k": 5,
+      "doc_type": "borough_summary",
+      "relevance": {
+        "expected_doc_types": ["borough_summary"],
+        "expected_borough": "Bronx",
+        "expected_doc_ids": ["borough:Bronx"],
+        "expected_keywords": ["Bronx"],
+        "keyword_match": "any"
+      }
+    },
+    {
+      "id": "ret-staten-island-borough-summary",
+      "query": "Staten Island borough flood versus NYC 311 drainage summary",
+      "profiles": ["full"],
+      "top_k": 5,
+      "doc_type": "borough_summary",
+      "relevance": {
+        "expected_doc_types": ["borough_summary"],
+        "expected_borough": "Staten Island",
+        "expected_doc_ids": ["borough:Staten Island"],
+        "expected_keywords": ["Staten Island"],
+        "keyword_match": "any"
+      }
+    }
+  ],
+  "mcp": [
+    {
+      "id": "mcp-search-schema-citations",
+      "check": "search_schema_and_citations",
+      "tool": "search_flood_knowledge",
+      "args": {
+        "query": "Which Queens sensors flood most during high tides?",
+        "mode": "hybrid",
+        "top_k": 5
+      }
+    },
+    {
+      "id": "mcp-search-filtered-brooklyn-hotspots",
+      "check": "search_schema_and_citations",
+      "tool": "search_flood_knowledge",
+      "args": {
+        "query": "repeat NYC 311 drainage hotspot",
+        "mode": "hybrid",
+        "borough": "Brooklyn",
+        "doc_type": "drainage_hotspot",
+        "top_k": 5
+      }
+    },
+    {
+      "id": "mcp-sensor-vulnerability-schema",
+      "check": "sensor_vulnerability_schema",
+      "tool": "get_sensor_vulnerability",
+      "args": {
+        "top_k": 5
+      }
+    },
+    {
+      "id": "mcp-drainage-hotspots-schema",
+      "check": "drainage_hotspots_schema",
+      "tool": "get_drainage_hotspots",
+      "args": {
+        "top_k": 5
+      }
+    },
+    {
+      "id": "mcp-borough-summary-schema",
+      "check": "borough_summary_schema",
+      "tool": "get_borough_summary",
+      "args": {}
+    },
+    {
+      "id": "mcp-predict-probability-bounds",
+      "check": "prediction_bounds",
+      "tool": "predict_storm_flood_risk",
+      "args": {
+        "rain_mm": 40.0,
+        "tide_ft": 6.5,
+        "top_k": 10
+      }
+    },
+    {
+      "id": "mcp-predict-storm-monotonicity",
+      "check": "prediction_monotonicity",
+      "tool": "predict_storm_flood_risk",
+      "storm": {
+        "rain_mm": 40.0,
+        "tide_ft": 6.5,
+        "top_k": 25
+      },
+      "dry": {
+        "rain_mm": 0.0,
+        "tide_ft": 2.0,
+        "top_k": 25
+      }
+    },
+    {
+      "id": "mcp-warehouse-summary-resource",
+      "check": "warehouse_summary_resource",
+      "resource": "floodnet://warehouse/summary"
+    },
+    {
+      "id": "mcp-readonly-write-guardrail",
+      "check": "readonly_guardrail"
+    },
+    {
+      "id": "mcp-search-lexical-citations",
+      "check": "search_schema_and_citations",
+      "tool": "search_flood_knowledge",
+      "args": {
+        "query": "Queens borough flood versus NYC 311 drainage summary",
+        "mode": "lexical",
+        "doc_type": "borough_summary",
+        "top_k": 5
+      }
+    }
+  ]
+}

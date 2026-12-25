@@ -72,6 +72,10 @@ flowchart LR
 │   ├── db.py                     # Read-only connections, validation, parameterized SQL
 │   ├── server.py                 # FastMCP stdio tools and warehouse summary resource
 │   └── README.md                 # Cursor / Claude Desktop mcp.json setup
+├── evals/
+│   ├── golden_queries.json       # Retrieval and MCP groundedness eval cases
+│   ├── metrics.py                # Recall@k, Hit@k, MRR@k, and latency percentiles
+│   └── run_evals.py              # Head-to-head retrieval + CI quality gates
 ├── orchestration/
 │   ├── Dockerfile                # apache/airflow:2.10.4-python3.12 + pipeline deps
 │   ├── entrypoint.sh             # Local Airflow standalone bootstrap
@@ -86,6 +90,7 @@ flowchart LR
 │   ├── test_nyc311_extract.py    # Offline NYC 311 transform, watermark, and pagination checks
 │   ├── test_ai_rag.py            # Embeddings, RRF, corpus ids, and hybrid search SQL
 │   ├── test_mcp_server.py        # MCP tool registration, validation, and read-only SQL
+│   ├── test_evals.py             # IR metrics, quality gates, citations, and monotonicity
 │   └── test_airflow_dag.py       # Offline DAG parse, schedule, and task-order checks
 ├── .github/workflows/ci.yml      # unit-tests and warehouse-integration jobs
 ├── docker-compose.yml            # Postgres by default; Airflow via orchestration profile
@@ -335,6 +340,19 @@ python -m ai.hybrid_search --query "Bronx repeat 311 catch basin hotspots" --bor
 
 Cursor and Claude Desktop setup, including a ready-to-paste `mcp.json` snippet, lives in [`mcp_server/README.md`](mcp_server/README.md).
 
+## Phase 2C automated CI eval harness
+
+`python -m evals.run_evals` scores hybrid RAG retrieval and MCP tool groundedness against `evals/golden_queries.json`. Relevance is computed from warehouse metadata (`doc_type`, `borough`, `doc_id`, keywords), so the suite needs no LLM or API key.
+
+Retrieval cases run head-to-head in `vector`, `lexical`, and `hybrid` mode and report Recall@5, Hit@1, MRR@5, and latency percentiles. MCP checks cover all five tools plus `floodnet://warehouse/summary`, citation integrity against `ai.knowledge_documents`, the read-only write guardrail, calibrated probability bounds, and storm-vs-dry monotonicity.
+
+```bash
+python -m evals.run_evals --profile full --output eval_report.json
+python -m evals.run_evals --profile ci --min-hybrid-recall 0.50 --min-hybrid-mrr 0.50 --min-groundedness 1.0
+```
+
+`--profile ci` keeps the GitHub Actions fixture from flaking when fewer sensor or 311 rows are loaded. The runner exits `1` if any quality gate fails.
+
 ## Airflow orchestration
 
 Apache Airflow is isolated to Docker. It is not installed by `requirements.txt`.
@@ -373,7 +391,7 @@ docker compose --profile orchestration down
 `.github/workflows/ci.yml` runs on `push` to `main` and on `pull_request` targeting `main`.
 
 1. **unit-tests**: Python 3.12, `pip install -r requirements.txt`, `pytest -v`
-2. **warehouse-integration**: `pgvector/pgvector:pg16` service on port 5432, schema init, a bounded Socrata smoke load with a deterministic offline fixture fallback, `unnest_readings`, a bounded NYC 311 smoke load with repeat-after-close fixtures, `dbt build` twice, duplicate-key assertions, `ai.build_corpus`, a smoke `ai.hybrid_search` query, and a live smoke of the read-only MCP tools
+2. **warehouse-integration**: `pgvector/pgvector:pg16` service on port 5432, schema init, a bounded Socrata smoke load with a deterministic offline fixture fallback, `unnest_readings`, a bounded NYC 311 smoke load with repeat-after-close fixtures, `dbt build` twice, duplicate-key assertions, `ai.build_corpus`, a smoke `ai.hybrid_search` query, a live smoke of the read-only MCP tools, and `python -m evals.run_evals --profile ci` quality gates
 
 The offline fallback keeps CI green if Socrata is temporarily unavailable. The 311 fixtures include repeat-after-close tickets so `mart_temporary_fix_hotspots` stays non-empty even offline.
 
@@ -413,4 +431,4 @@ dbt test --project-dir dbt --profiles-dir dbt
 - [x] NYC 311 DEP drainage extractor, temporary-fix detector marts, and Airflow/CI integration
 - [x] Phase 2A: pgvector + Postgres full-text hybrid RAG with Reciprocal Rank Fusion
 - [x] Phase 2B: read-only MCP tool server over the warehouse, RAG corpus, and flood-risk model
-- [ ] Phase 2B follow-on: CI eval harness over MCP answers
+- [x] Phase 2C: automated CI eval harness for hybrid retrieval and MCP groundedness

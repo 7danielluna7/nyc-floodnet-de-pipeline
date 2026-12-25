@@ -97,3 +97,6 @@ jobs:
 
       - name: Smoke read-only MCP tools against the live warehouse
         run: python scripts/ci_mcp_smoke.py
+
+      - name: Run CI eval harness quality gates
+        run: python -m evals.run_evals --profile ci --output eval_report.json
