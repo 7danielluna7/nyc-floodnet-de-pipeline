@@ -94,3 +94,6 @@ jobs:
 
       - name: Smoke hybrid search against pgvector HNSW and GIN
         run: python -m ai.hybrid_search --query "Which Queens sensors flood most during high tides?" --top-k 5 --mode hybrid
+
+      - name: Smoke read-only MCP tools against the live warehouse
+        run: python scripts/ci_mcp_smoke.py
