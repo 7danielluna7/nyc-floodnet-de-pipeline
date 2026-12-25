@@ -54,6 +54,9 @@ docker-compose.override.yml
 .docker/
 *.log
 
+# Eval artifacts
+eval_report.json
+
 # dbt
 target/
 dbt_packages/
